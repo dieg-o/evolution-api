@@ -805,6 +805,51 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  // ── conectaia: pares lid<->teléfono hacia el webhook ───────────────────────────────────────────
+  private lidFields(c?: Partial<Contact>): { lid?: string; phoneNumber?: string } {
+    const out: { lid?: string; phoneNumber?: string } = {};
+    if (c?.lid) out.lid = c.lid;
+    if (c?.phoneNumber) out.phoneNumber = c.phoneNumber;
+    return out;
+  }
+
+  private lidPairOf(c: Partial<Contact>): { lid: string; pn: string } | null {
+    const lid = c.lid ?? (c.id?.endsWith('@lid') ? c.id : undefined);
+    const pn = c.phoneNumber ?? (c.id?.endsWith('@s.whatsapp.net') ? c.id : undefined);
+    return lid && pn && lid.endsWith('@lid') && pn.endsWith('@s.whatsapp.net') ? { lid, pn } : null;
+  }
+
+  private lidMappingBuffer = new Map<string, { lid: string; pn: string }>();
+  private lidMappingTimer: NodeJS.Timeout | null = null;
+
+  /** Agrupa pares en una ventana corta y los envía como CONTACTS_UPDATE en lotes de 100 (sin escribir en DB). */
+  private queueLidMappings(pairs: { lid: string; pn: string }[]) {
+    for (const p of pairs) if (p?.lid && p?.pn) this.lidMappingBuffer.set(`${p.lid}|${p.pn}`, p);
+    if (this.lidMappingBuffer.size === 0 || this.lidMappingTimer) return;
+    this.lidMappingTimer = setTimeout(() => {
+      this.lidMappingTimer = null;
+      void this.flushLidMappings();
+    }, 500);
+  }
+
+  private async flushLidMappings() {
+    const all = [...this.lidMappingBuffer.values()];
+    this.lidMappingBuffer.clear();
+    for (let i = 0; i < all.length; i += 100) {
+      const items = all.slice(i, i + 100).map(({ lid, pn }) => ({
+        remoteJid: pn,
+        lid,
+        phoneNumber: pn,
+        instanceId: this.instanceId,
+      }));
+      try {
+        this.sendDataWebhook(Events.CONTACTS_UPDATE, items);
+      } catch (error) {
+        this.logger.error(`lid mapping webhook failed: ${error?.message}`);
+      }
+    }
+  }
+
   private readonly contactHandle = {
     'contacts.upsert': async (contacts: Contact[]) => {
       try {
@@ -816,7 +861,11 @@ export class BaileysStartupService extends ChannelStartupService {
         }));
 
         if (contactsRaw.length > 0) {
-          this.sendDataWebhook(Events.CONTACTS_UPSERT, contactsRaw);
+          // conectaia: el webhook lleva lid/phoneNumber cuando Baileys los conoce (DB y Chatwoot no cambian).
+          this.sendDataWebhook(
+            Events.CONTACTS_UPSERT,
+            contactsRaw.map((c, i) => ({ ...c, ...this.lidFields(contacts[i]) })),
+          );
 
           if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS)
             await this.prismaRepository.contact.createMany({ data: contactsRaw, skipDuplicates: true });
@@ -858,7 +907,10 @@ export class BaileysStartupService extends ChannelStartupService {
             await saveOnWhatsappCache(usersContacts.map((c) => ({ remoteJid: c.remoteJid })));
           }
 
-          this.sendDataWebhook(Events.CONTACTS_UPDATE, updatedContacts);
+          this.sendDataWebhook(
+            Events.CONTACTS_UPDATE,
+            updatedContacts.map((c, i) => ({ ...c, ...this.lidFields(contacts[i]) })),
+          );
           await Promise.all(
             updatedContacts.map(async (contact) => {
               if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS) {
@@ -906,7 +958,11 @@ export class BaileysStartupService extends ChannelStartupService {
         });
       }
 
-      this.sendDataWebhook(Events.CONTACTS_UPDATE, contactsRaw);
+      // conectaia: lid/phoneNumber sólo en el webhook; contactsRaw (DB) queda igual.
+      this.sendDataWebhook(
+        Events.CONTACTS_UPDATE,
+        contactsRaw.map((c, i) => ({ ...c, ...this.lidFields(contacts[i]) })),
+      );
 
       if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS) {
         const updateTransactions = contactsRaw.map((contact) =>
@@ -1068,7 +1124,18 @@ export class BaileysStartupService extends ChannelStartupService {
         }
 
         await this.contactHandle['contacts.upsert'](
-          contacts.filter((c) => !!c.notify || !!c.name).map((c) => ({ id: c.id, name: c.name ?? c.notify })),
+          contacts
+            .filter((c) => !!c.notify || !!c.name)
+            .map((c) => ({ id: c.id, name: c.name ?? c.notify, ...this.lidFields(c) })),
+        );
+
+        // conectaia: contactos de la historia que sólo aportan el par lid<->teléfono (sin nombre) no pasan por
+        // contacts.upsert; se emiten como mapeo puro.
+        this.queueLidMappings(
+          contacts
+            .filter((c) => !c.notify && !c.name)
+            .map((c) => this.lidPairOf(c))
+            .filter((p): p is { lid: string; pn: string } => !!p),
         );
 
         contacts = undefined;
@@ -1981,6 +2048,12 @@ export class BaileysStartupService extends ChannelStartupService {
             if (events['chats.delete']) {
               const payload = events['chats.delete'];
               this.chatHandle['chats.delete'](payload);
+            }
+
+            if (events['lid-mapping.update']) {
+              // conectaia: emitido por el parche de Baileys (storeLIDPNMappings + history sync).
+              const m = events['lid-mapping.update'] as { lid: string; pn: string };
+              this.queueLidMappings([m]);
             }
 
             if (events['contacts.upsert']) {

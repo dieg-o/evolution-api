@@ -12,6 +12,8 @@ WORKDIR /evolution
 COPY ./package*.json ./
 COPY ./tsconfig.json ./
 COPY ./tsup.config.ts ./
+# conectaia: parches de Baileys (patch-package corre en postinstall durante npm ci)
+COPY ./patches ./patches
 
 RUN npm ci --silent
 

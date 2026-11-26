@@ -1,0 +1,106 @@
+name: conectaia-image
+
+# Construye, prueba y publica la imagen del fork de Evolution 2.3.7 (parche de Baileys + lid/phoneNumber en webhooks).
+# Se dispara con un tag v2.3.7-conectaia.N o a mano. Publica en GHCR e imprime el DIGEST: Railway debe fijarse por digest.
+on:
+  push:
+    tags: ['v2.3.7-conectaia.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag de la imagen (p. ej. v2.3.7-conectaia.1)'
+        required: true
+        default: 'v2.3.7-conectaia.1'
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/evolution-api
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: postgres, POSTGRES_DB: evo }
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build local (linux/amd64)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: evo-ci:local
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verificar que el parche quedó DENTRO de la imagen
+        run: |
+          docker run --rm --entrypoint sh evo-ci:local -c '
+            set -e; cd /evolution
+            for f in Signal/lid-mapping.js Utils/history.js Utils/process-message.js Socket/socket.js; do
+              grep -q conectaia node_modules/baileys/lib/$f || { echo "FALTA parche en $f"; exit 1; }
+            done
+            grep -rq "lid-mapping.update" dist || { echo "FALTA el listener en dist"; exit 1; }
+            echo "parche presente en node_modules/baileys y dist"'
+
+      - name: Arranque real contra Postgres (migraciones + API responde)
+        run: |
+          docker run -d --name evo --network host \
+            -e DATABASE_PROVIDER=postgresql \
+            -e DATABASE_CONNECTION_URI=postgresql://postgres:postgres@127.0.0.1:5432/evo \
+            -e DATABASE_CONNECTION_CLIENT_NAME=ci \
+            -e CACHE_REDIS_ENABLED=false -e CACHE_LOCAL_ENABLED=true \
+            -e AUTHENTICATION_API_KEY=ci-key -e SERVER_URL=http://127.0.0.1:8080 \
+            evo-ci:local
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/ -o /tmp/root.json; then break; fi
+            sleep 3
+          done
+          cat /tmp/root.json || { docker logs evo | tail -60; exit 1; }
+          grep -q '"version":"2.3.7"' /tmp/root.json || { echo "versión inesperada"; docker logs evo | tail -40; exit 1; }
+          docker logs evo 2>&1 | grep -E "Migration succeeded" || { docker logs evo | tail -40; exit 1; }
+          docker rm -f evo
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publicar en GHCR
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: ${{ env.IMAGE }}:${{ env.TAG }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          provenance: false
+          sbom: false
+          cache-from: type=gha
+
+      - name: Re-verificar la imagen publicada, tirando por DIGEST
+        run: |
+          REF="${IMAGE}@${{ steps.push.outputs.digest }}"
+          docker pull "$REF"
+          docker run --rm --entrypoint sh "$REF" -c 'grep -q conectaia /evolution/node_modules/baileys/lib/Signal/lid-mapping.js && echo parche-ok'
+          {
+            echo "## Imagen publicada"
+            echo
+            echo "- Tag: \`${IMAGE}:${TAG}\`"
+            echo "- **Digest (fijar en Railway):** \`${{ steps.push.outputs.digest }}\`"
+            echo "- Referencia completa: \`${REF}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "DIGEST=${{ steps.push.outputs.digest }}"
