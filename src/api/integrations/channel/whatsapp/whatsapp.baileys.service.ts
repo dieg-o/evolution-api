@@ -850,9 +850,47 @@ export class BaileysStartupService extends ChannelStartupService {
     }
   }
 
+  // conectaia: origen del evento de contactos ('appstate' = agenda real del teléfono; 'history' = history sync; 'live' = resto).
+  private sourceFields(c?: any): { source: string; nameIsNotify?: boolean } {
+    const out: { source: string; nameIsNotify?: boolean } = { source: c?.source ?? 'live' };
+    if (typeof c?.nameIsNotify === 'boolean') out.nameIsNotify = c.nameIsNotify;
+    return out;
+  }
+
+  // conectaia: una línea `[appstate]` por contacts.upsert (conteos y últimos 4 dígitos; NUNCA nombres). CONECTAIA_APPSTATE_LOG=0 la apaga.
+  private logContactsEvent(event: string, contacts: any[]) {
+    if (process.env.CONECTAIA_APPSTATE_LOG === '0') return;
+    try {
+      const bySource: Record<string, number> = {};
+      let withName = 0;
+      let withLid = 0;
+      let withPn = 0;
+      for (const c of contacts) {
+        const src = c?.source ?? 'live';
+        bySource[src] = (bySource[src] ?? 0) + 1;
+        if (c?.name || c?.notify) withName++;
+        if (c?.lid) withLid++;
+        if (c?.phoneNumber) withPn++;
+      }
+      const sample =
+        contacts.length <= 20
+          ? contacts.map((c) => {
+              const d = String(c?.id ?? '').split('@')[0].split(':')[0].replace(/\D/g, '');
+              return d ? `…${d.slice(-4)}` : null;
+            })
+          : undefined;
+      process.stdout.write(
+        `[appstate] ${JSON.stringify({ event: 'evolution_' + event.replace('.', '_'), at: new Date().toISOString(), count: contacts.length, bySource, withName, withLid, withPn, ids: sample })}\n`,
+      );
+    } catch {
+      // el logging nunca rompe el evento
+    }
+  }
+
   private readonly contactHandle = {
     'contacts.upsert': async (contacts: Contact[]) => {
       try {
+        this.logContactsEvent('contacts.upsert', contacts);
         const contactsRaw: any = contacts.map((contact) => ({
           remoteJid: contact.id,
           pushName: contact?.name || contact?.verifiedName || contact.id.split('@')[0],
@@ -864,7 +902,7 @@ export class BaileysStartupService extends ChannelStartupService {
           // conectaia: el webhook lleva lid/phoneNumber cuando Baileys los conoce (DB y Chatwoot no cambian).
           this.sendDataWebhook(
             Events.CONTACTS_UPSERT,
-            contactsRaw.map((c, i) => ({ ...c, ...this.lidFields(contacts[i]) })),
+            contactsRaw.map((c, i) => ({ ...c, ...this.lidFields(contacts[i]), ...this.sourceFields(contacts[i]) })),
           );
 
           if (this.configService.get<Database>('DATABASE').SAVE_DATA.CONTACTS)
@@ -1126,7 +1164,14 @@ export class BaileysStartupService extends ChannelStartupService {
         await this.contactHandle['contacts.upsert'](
           contacts
             .filter((c) => !!c.notify || !!c.name)
-            .map((c) => ({ id: c.id, name: c.name ?? c.notify, ...this.lidFields(c) })),
+            .map((c) => ({
+              id: c.id,
+              name: c.name ?? c.notify,
+              ...this.lidFields(c),
+              // conectaia: en la historia, sin `name` el valor es el PERFIL (notify): ConectaIA no debe tratarlo como agenda.
+              source: 'history',
+              nameIsNotify: !c.name,
+            })),
         );
 
         // conectaia: contactos de la historia que sólo aportan el par lid<->teléfono (sin nombre) no pasan por

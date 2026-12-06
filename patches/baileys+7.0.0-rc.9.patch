@@ -42,6 +42,91 @@ index d0a7318..6d0e442 100644
      }
      /**
       * Get LID for PN - Returns device-specific LID based on user mapping
+diff --git a/node_modules/baileys/lib/Socket/chats.js b/node_modules/baileys/lib/Socket/chats.js
+index 8202174..deecd90 100644
+--- a/node_modules/baileys/lib/Socket/chats.js
++++ b/node_modules/baileys/lib/Socket/chats.js
+@@ -6,6 +6,7 @@ import { ALL_WA_PATCH_NAMES } from '../Types/index.js';
+ import { SyncState } from '../Types/State.js';
+ import { chatModificationToAppPatch, decodePatches, decodeSyncdSnapshot, encodeSyncdPatch, extractSyncdPatches, generateProfilePicture, getHistoryMsg, newLTHashState, processSyncAction } from '../Utils/index.js';
+ import { makeMutex } from '../Utils/make-mutex.js';
++import { appstateLog, summarizeContactMutations } from '../Utils/conectaia-appstate-log.js';
+ import processMessage from '../Utils/process-message.js';
+ import { getBinaryNodeChild, getBinaryNodeChildren, jidDecode, jidNormalizedUser, reduceBinaryNodeToDictionary, S_WHATSAPP_NET } from '../WABinary/index.js';
+ import { USyncQuery, USyncUser } from '../WAUSync/index.js';
+@@ -346,6 +347,8 @@ export const makeChatsSocket = (config) => {
+         };
+     };
+     const resyncAppState = ev.createBufferedFunction(async (collections, isInitialSync) => {
++        const conectaiaT0 = Date.now();
++        appstateLog('resync_start', { collections, isInitialSync: !!isInitialSync });
+         // we use this to determine which events to fire
+         // otherwise when we resync from scratch -- all notifications will fire
+         const initialVersionMap = {};
+@@ -373,6 +376,7 @@ export const makeChatsSocket = (config) => {
+                     }
+                     states[name] = state;
+                     logger.info(`resyncing ${name} from v${state.version}`);
++                    appstateLog('resync_query', { collection: name, fromVersion: state.version, fromScratch: !state.version });
+                     nodes.push({
+                         tag: 'collection',
+                         attrs: {
+@@ -409,6 +413,7 @@ export const makeChatsSocket = (config) => {
+                             states[name] = newState;
+                             Object.assign(globalMutationMap, mutationMap);
+                             logger.info(`restored state of ${name} from snapshot to v${newState.version} with mutations`);
++                            appstateLog('resync_snapshot', { collection: name, toVersion: newState.version, mutations: Object.keys(mutationMap).length });
+                             await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
+                         }
+                         // only process if there are syncd patches
+@@ -416,9 +421,13 @@ export const makeChatsSocket = (config) => {
+                             const { state: newState, mutationMap } = await decodePatches(name, patches, states[name], getAppStateSyncKey, config.options, initialVersionMap[name], logger, appStateMacVerification.patch);
+                             await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
+                             logger.info(`synced ${name} to v${newState.version}`);
++                            appstateLog('resync_patches', { collection: name, patches: patches.length, toVersion: newState.version, mutations: Object.keys(mutationMap).length });
+                             initialVersionMap[name] = newState.version;
+                             Object.assign(globalMutationMap, mutationMap);
+                         }
++                        if (!snapshot && !patches.length) {
++                            appstateLog('resync_uptodate', { collection: name, version: states[name]?.version ?? null });
++                        }
+                         if (hasMorePatches) {
+                             logger.info(`${name} has more patches...`);
+                         }
+@@ -434,6 +443,7 @@ export const makeChatsSocket = (config) => {
+                             error.output?.statusCode === 404 ||
+                             error.name === 'TypeError';
+                         logger.info({ name, error: error.stack }, `failed to sync state from version${isIrrecoverableError ? '' : ', removing and trying from scratch'}`);
++                        appstateLog('resync_error', { collection: name, attempt: attemptsMap[name] ?? 0, irrecoverable: isIrrecoverableError, statusCode: error?.output?.statusCode ?? null, errorName: error?.name ?? null, message: String(error?.message ?? '').slice(0, 120) });
+                         await authState.keys.set({ 'app-state-sync-version': { [name]: null } });
+                         // increment number of retries
+                         attemptsMap[name] = (attemptsMap[name] || 0) + 1;
+@@ -445,6 +455,7 @@ export const makeChatsSocket = (config) => {
+                 }
+             }
+         }, authState?.creds?.me?.id || 'resync-app-state');
++        appstateLog('resync_done', { collections, isInitialSync: !!isInitialSync, ms: Date.now() - conectaiaT0, mutations: Object.keys(globalMutationMap).length, ...summarizeContactMutations(Object.values(globalMutationMap), { listIds: !isInitialSync }) });
+         const { onMutation } = newAppStateChunkHandler(isInitialSync);
+         for (const key in globalMutationMap) {
+             onMutation(globalMutationMap[key]);
+diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
+index f2e2e10..de40bf2 100644
+--- a/node_modules/baileys/lib/Socket/messages-recv.js
++++ b/node_modules/baileys/lib/Socket/messages-recv.js
+@@ -1,4 +1,5 @@
+ import NodeCache from '@cacheable/node-cache';
++import { appstateLog } from '../Utils/conectaia-appstate-log.js';
+ import { Boom } from '@hapi/boom';
+ import { randomBytes } from 'crypto';
+ import Long from 'long';
+@@ -586,6 +587,7 @@ export const makeMessagesRecvSocket = (config) => {
+                 const update = getBinaryNodeChild(node, 'collection');
+                 if (update) {
+                     const name = update.attrs.name;
++                    appstateLog('server_sync', { collection: name });
+                     await resyncAppState([name], false);
+                 }
+                 break;
 diff --git a/node_modules/baileys/lib/Socket/socket.js b/node_modules/baileys/lib/Socket/socket.js
 index fe1aa7f..b9e8dfb 100644
 --- a/node_modules/baileys/lib/Socket/socket.js
@@ -60,6 +145,77 @@ index fe1aa7f..b9e8dfb 100644
      let lastDateRecv;
      let epoch = 1;
      let keepAliveReq;
+diff --git a/node_modules/baileys/lib/Utils/chat-utils.js b/node_modules/baileys/lib/Utils/chat-utils.js
+index 2eebb4e..fcc870e 100644
+--- a/node_modules/baileys/lib/Utils/chat-utils.js
++++ b/node_modules/baileys/lib/Utils/chat-utils.js
+@@ -670,7 +670,9 @@ export const processSyncAction = (syncAction, ev, me, initialSyncOpts, logger) =
+                 id: id,
+                 name: action.contactAction.fullName,
+                 lid: action.contactAction.lidJid || undefined,
+-                phoneNumber: action.contactAction.pnJid || undefined
++                phoneNumber: action.contactAction.pnJid || undefined,
++                // conectaia: origen del nombre (app-state = agenda real); Evolution lo reenvía en el webhook
++                source: 'appstate'
+             }
+         ]);
+     }
+diff --git a/node_modules/baileys/lib/Utils/conectaia-appstate-log.js b/node_modules/baileys/lib/Utils/conectaia-appstate-log.js
+new file mode 100644
+index 0000000..7cae685
+--- /dev/null
++++ b/node_modules/baileys/lib/Utils/conectaia-appstate-log.js
+@@ -0,0 +1,50 @@
++/**
++ * conectaia — logging del app-state (agenda) sin datos personales.
++ * Una línea por evento en STDOUT (Railway clasifica stderr como error): `[appstate] {"event":…,"at":…,…}`.
++ * Sólo nombres fijos, conteos, versiones y los últimos 4 dígitos de un id. NUNCA nombres (fullName/firstName/pushName) ni el objeto
++ * de la mutación. `CONECTAIA_APPSTATE_LOG=0` lo apaga.
++ */
++const MAX_IDS = 20;
++export const appstateLogEnabled = () => process.env.CONECTAIA_APPSTATE_LOG !== '0';
++export const appstateLog = (event, fields = {}) => {
++    if (!appstateLogEnabled())
++        return;
++    try {
++        process.stdout.write(`[appstate] ${JSON.stringify({ event, at: new Date().toISOString(), ...fields })}\n`);
++    }
++    catch {
++        // el logging nunca rompe la sincronización
++    }
++};
++export const idKind = (jid) => (typeof jid !== 'string' ? 'none' : jid.endsWith('@lid') ? 'lid' : jid.endsWith('@s.whatsapp.net') ? 'pn' : 'other');
++export const maskJid = (jid) => {
++    if (typeof jid !== 'string')
++        return null;
++    const digits = jid.split('@')[0].split(':')[0].replace(/\D/g, '');
++    return digits ? `…${digits.slice(-4)}` : null;
++};
++/** Resumen de las mutaciones `contact` de un resync: conteos siempre; ids enmascarados (máx. 20) sólo fuera del sync inicial. */
++export const summarizeContactMutations = (mutations, { listIds }) => {
++    let contactActions = 0, withFullName = 0, withLid = 0, withPn = 0;
++    const kinds = { lid: 0, pn: 0, other: 0 };
++    const ids = [];
++    for (const m of mutations) {
++        const action = m?.syncAction?.value?.contactAction;
++        if (!action || m?.index?.[0] !== 'contact')
++            continue;
++        contactActions++;
++        const id = m.index[1];
++        const kind = idKind(id);
++        kinds[kind === 'lid' || kind === 'pn' ? kind : 'other']++;
++        const named = typeof action.fullName === 'string' && action.fullName.trim().length > 0;
++        if (named)
++            withFullName++;
++        if (action.lidJid)
++            withLid++;
++        if (action.pnJid)
++            withPn++;
++        if (listIds && ids.length < MAX_IDS)
++            ids.push({ id: maskJid(id), kind, named, lid: !!action.lidJid, pn: !!action.pnJid });
++    }
++    return { contactActions, withFullName, idKinds: kinds, withLid, withPn, ...(listIds ? { ids, idsTruncated: contactActions > ids.length } : {}) };
++};
 diff --git a/node_modules/baileys/lib/Utils/history.js b/node_modules/baileys/lib/Utils/history.js
 index 87222ad..1d01d1f 100644
 --- a/node_modules/baileys/lib/Utils/history.js

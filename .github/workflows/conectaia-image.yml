@@ -10,7 +10,7 @@ on:
       tag:
         description: 'Tag de la imagen (p. ej. v2.3.7-conectaia.1)'
         required: true
-        default: 'v2.3.7-conectaia.1'
+        default: 'v2.3.7-conectaia.2'
 
 permissions:
   contents: read
@@ -49,10 +49,11 @@ jobs:
         run: |
           docker run --rm --entrypoint sh evo-ci:local -c '
             set -e; cd /evolution
-            for f in Signal/lid-mapping.js Utils/history.js Utils/process-message.js Socket/socket.js; do
+            for f in Signal/lid-mapping.js Utils/history.js Utils/process-message.js Socket/socket.js Utils/conectaia-appstate-log.js Socket/chats.js; do
               grep -q conectaia node_modules/baileys/lib/$f || { echo "FALTA parche en $f"; exit 1; }
             done
             grep -rq "lid-mapping.update" dist || { echo "FALTA el listener en dist"; exit 1; }
+            grep -rq "evolution_contacts_upsert" dist || { echo "FALTA el log appstate en dist"; exit 1; }
             echo "parche presente en node_modules/baileys y dist"'
 
       - name: Arranque real contra Postgres (migraciones + API responde)
