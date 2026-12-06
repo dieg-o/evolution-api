@@ -110,7 +110,7 @@ index 8202174..deecd90 100644
          for (const key in globalMutationMap) {
              onMutation(globalMutationMap[key]);
 diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
-index f2e2e10..de40bf2 100644
+index f2e2e10..9b58c3d 100644
 --- a/node_modules/baileys/lib/Socket/messages-recv.js
 +++ b/node_modules/baileys/lib/Socket/messages-recv.js
 @@ -1,4 +1,5 @@
@@ -127,6 +127,45 @@ index f2e2e10..de40bf2 100644
                      await resyncAppState([name], false);
                  }
                  break;
+@@ -911,6 +913,18 @@ export const makeMessagesRecvSocket = (config) => {
+             await sendMessageAck(node);
+         }
+     };
++    // conectaia: WhatsApp envía <status> a los dispositivos vinculados y espera un ack (class=status, sin `to`: el nodo no trae `from`).
++    // rc.9 los descarta sin ackear → el servidor reentrega el mismo id en cada reconexión y cierra el stream ("stream errored out").
++    // Mismo arreglo que Evolution 2.3.8 (2f06ff24 + 821d511b). Sólo ackea: no envía recibos de entrega ni de lectura ni emite eventos.
++    const handleStatus = async (node) => {
++        // El loop de nodos offline no tiene catch: un throw aquí lo detendría para este socket
++        try {
++            await sendMessageAck(node);
++        }
++        catch (error) {
++            onUnexpectedError(error, 'acking status');
++        }
++    };
+     const handleNotification = async (node) => {
+         const remoteJid = node.attrs.from;
+         if (shouldIgnoreJid(remoteJid) && remoteJid !== S_WHATSAPP_NET) {
+@@ -1171,7 +1185,8 @@ export const makeMessagesRecvSocket = (config) => {
+             ['message', handleMessage],
+             ['call', handleCall],
+             ['receipt', handleReceipt],
+-            ['notification', handleNotification]
++            ['notification', handleNotification],
++            ['status', handleStatus]
+         ]);
+         const nodes = [];
+         let isProcessing = false;
+@@ -1220,6 +1235,9 @@ export const makeMessagesRecvSocket = (config) => {
+     ws.on('CB:notification', async (node) => {
+         await processNode('notification', node, 'handling notification', handleNotification);
+     });
++    ws.on('CB:status', async (node) => {
++        await processNode('status', node, 'handling status', handleStatus);
++    });
+     ws.on('CB:ack,class:message', (node) => {
+         handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'));
+     });
 diff --git a/node_modules/baileys/lib/Socket/socket.js b/node_modules/baileys/lib/Socket/socket.js
 index fe1aa7f..b9e8dfb 100644
 --- a/node_modules/baileys/lib/Socket/socket.js
