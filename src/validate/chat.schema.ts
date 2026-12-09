@@ -118,6 +118,12 @@ export const markChatUnreadSchema: JSONSchema7 = {
   required: ['lastMessage'],
 };
 
+/** conectaia — mismo cuerpo que markChatUnread (lastMessage con key id/remoteJid/fromMe y, en grupos, participant). */
+export const markChatReadSchema: JSONSchema7 = {
+  ...markChatUnreadSchema,
+  $id: v4(),
+};
+
 export const deleteMessageSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',

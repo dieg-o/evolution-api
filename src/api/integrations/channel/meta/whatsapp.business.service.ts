@@ -1669,6 +1669,9 @@ export class BusinessStartupService extends ChannelStartupService {
   public async markChatUnread() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
+  public async markChatRead() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
   public async fetchProfile() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }

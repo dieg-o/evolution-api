@@ -3,6 +3,7 @@ import {
   BlockUserDto,
   DeleteMessage,
   getBase64FromMediaMessageDto,
+  MarkChatReadDto,
   MarkChatUnreadDto,
   NumberDto,
   PrivacySettingDto,
@@ -36,6 +37,10 @@ export class ChatController {
 
   public async markChatUnread({ instanceName }: InstanceDto, data: MarkChatUnreadDto) {
     return await this.waMonitor.waInstances[instanceName].markChatUnread(data);
+  }
+
+  public async markChatRead({ instanceName }: InstanceDto, data: MarkChatReadDto) {
+    return await this.waMonitor.waInstances[instanceName].markChatRead(data);
   }
 
   public async deleteMessage({ instanceName }: InstanceDto, data: DeleteMessage) {

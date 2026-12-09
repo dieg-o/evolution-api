@@ -6,6 +6,7 @@ import {
   DeleteMessage,
   getBase64FromMediaMessageDto,
   LastMessage,
+  MarkChatReadDto,
   MarkChatUnreadDto,
   NumberBusiness,
   OnWhatsAppDto,
@@ -81,6 +82,7 @@ import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
+import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
@@ -250,6 +252,8 @@ export class BaileysStartupService extends ChannelStartupService {
   private readonly msgRetryCounterCache: CacheStore = new NodeCache();
   private readonly userDevicesCache: CacheStore = new NodeCache({ stdTTL: 300000, useClones: false });
   private endSession = false;
+  // conectaia: filtro del webhook PRESENCE_UPDATE (uno por instancia).
+  private readonly conectaiaPresenceFilter = new ConectaiaPresenceFilter();
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
 
@@ -2062,7 +2066,10 @@ export class BaileysStartupService extends ChannelStartupService {
                 return;
               }
 
-              this.sendDataWebhook(Events.PRESENCE_UPDATE, payload);
+              // conectaia: sin grupos y sin el mismo estado repetido en 5 s (utils/conectaia-presence-filter.ts).
+              if (this.conectaiaPresenceFilter.shouldForward(payload)) {
+                this.sendDataWebhook(Events.PRESENCE_UPDATE, payload);
+              }
             }
 
             if (!settings?.groupsIgnore) {
@@ -3884,6 +3891,39 @@ export class BaileysStartupService extends ChannelStartupService {
       throw new InternalServerErrorException({
         markedChatUnread: false,
         message: ['An error occurred while marked unread the chat. Open a calling.', error.toString()],
+      });
+    }
+  }
+
+  /**
+   * conectaia — quita la marca «no leído» de un chat (app-state markChatAsRead read=true), el espejo de markChatUnread.
+   * ConectaIA lo llama al leer en el inbox un chat que estaba marcado a mano como no leído (sin mensajes por leer): los
+   * read receipts no quitan esa marca. No le avisa nada al contacto (no es un receipt).
+   */
+  public async markChatRead(data: MarkChatReadDto) {
+    try {
+      let last_message = data.lastMessage;
+      let number = data.chat;
+
+      if (!last_message && number) {
+        last_message = await this.getLastMessage(number);
+      } else {
+        last_message = data.lastMessage;
+        last_message.messageTimestamp = last_message?.messageTimestamp ?? Math.floor(Date.now() / 1000);
+        number = last_message?.key?.remoteJid;
+      }
+
+      if (!last_message || Object.keys(last_message).length === 0) {
+        throw new NotFoundException('Last message not found');
+      }
+
+      await this.client.chatModify({ markRead: true, lastMessages: [last_message] }, createJid(number));
+
+      return { chatId: number, markedChatRead: true };
+    } catch (error) {
+      throw new InternalServerErrorException({
+        markedChatRead: false,
+        message: ['An error occurred while marking the chat as read.', error.toString()],
       });
     }
   }

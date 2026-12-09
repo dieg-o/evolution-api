@@ -65,6 +65,7 @@ class Key {
   id: string;
   fromMe: boolean;
   remoteJid: string;
+  participant?: string;
 }
 export class ReadMessageDto {
   readMessages: Key[];
@@ -82,6 +83,12 @@ export class ArchiveChatDto {
 }
 
 export class MarkChatUnreadDto {
+  lastMessage?: LastMessage;
+  chat?: string;
+}
+
+/** conectaia — quitar la marca «no leído» (espejo de MarkChatUnreadDto). */
+export class MarkChatReadDto {
   lastMessage?: LastMessage;
   chat?: string;
 }
