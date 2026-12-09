@@ -80,6 +80,7 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
+import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
@@ -781,11 +782,12 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       >[],
     ) => {
-      const chatsRaw = chats.map((chat) => {
-        return { remoteJid: chat.id, instanceId: this.instanceId };
-      });
-
-      this.sendDataWebhook(Events.CHATS_UPDATE, chatsRaw);
+      // conectaia: el webhook CHATS_UPDATE lleva sólo el estado de lectura sincronizado desde otro dispositivo
+      // (unreadCount 0 = leído, -1 = marcado como no leído). Ver utils/conectaia-chat-read-state.ts.
+      const readStates = chatReadStateEntries(chats, this.instanceId);
+      if (readStates.length > 0) {
+        this.sendDataWebhook(Events.CHATS_UPDATE, readStates);
+      }
 
       for (const chat of chats) {
         await this.prismaRepository.chat.updateMany({

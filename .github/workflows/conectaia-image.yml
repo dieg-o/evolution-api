@@ -54,6 +54,7 @@ jobs:
             done
             grep -rq "lid-mapping.update" dist || { echo "FALTA el listener en dist"; exit 1; }
             grep -rq "nameIsNotify" dist && grep -rq "logContactsEvent" dist || { echo "FALTA el log appstate en dist"; exit 1; }
+            grep -rq "chatReadStateEntries" dist || { echo "FALTA el filtro de CHATS_UPDATE (estado de lectura) en dist"; exit 1; }
             echo "parche presente en node_modules/baileys y dist"'
 
       - name: Arranque real contra Postgres (migraciones + API responde)
