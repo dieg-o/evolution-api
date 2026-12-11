@@ -83,6 +83,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
+import { fetchVerifiedName } from '@utils/conectaia-verified-name';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
@@ -127,6 +128,8 @@ import makeWASocket, {
   Product,
   proto,
   UserFacingSocketConfig,
+  USyncQuery,
+  USyncUser,
   WABrowserDescription,
   WAMediaUpload,
   WAMessage,
@@ -857,9 +860,10 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   // conectaia: origen del evento de contactos ('appstate' = agenda real del teléfono; 'history' = history sync; 'live' = resto).
-  private sourceFields(c?: any): { source: string; nameIsNotify?: boolean } {
-    const out: { source: string; nameIsNotify?: boolean } = { source: c?.source ?? 'live' };
+  private sourceFields(c?: any): { source: string; nameIsNotify?: boolean; verifiedName?: string } {
+    const out: { source: string; nameIsNotify?: boolean; verifiedName?: string } = { source: c?.source ?? 'live' };
     if (typeof c?.nameIsNotify === 'boolean') out.nameIsNotify = c.nameIsNotify;
+    if (typeof c?.verifiedName === 'string' && c.verifiedName.trim()) out.verifiedName = c.verifiedName.trim();
     return out;
   }
 
@@ -1169,14 +1173,18 @@ export class BaileysStartupService extends ChannelStartupService {
 
         await this.contactHandle['contacts.upsert'](
           contacts
-            .filter((c) => !!c.notify || !!c.name)
+            .filter((c) => !!c.notify || !!c.name || !!c.verifiedName)
             .map((c) => ({
               id: c.id,
-              name: c.name ?? c.notify,
+              // conectaia: `verifiedName` = nombre verificado de una empresa (aviso de privacidad de empresa en la historia).
+              // Antes se descartaba si no había `name`/`notify`, y un chat de empresa en el que sólo escribe el usuario
+              // quedaba con el número. No es agenda: viaja como perfil (`nameIsNotify`).
+              name: c.name ?? c.notify ?? c.verifiedName,
               ...this.lidFields(c),
               // conectaia: en la historia, sin `name` el valor es el PERFIL (notify): ConectaIA no debe tratarlo como agenda.
               source: 'history',
               nameIsNotify: !c.name,
+              ...(c.verifiedName ? { verifiedName: c.verifiedName } : {}),
             })),
         );
 
@@ -1184,7 +1192,7 @@ export class BaileysStartupService extends ChannelStartupService {
         // contacts.upsert; se emiten como mapeo puro.
         this.queueLidMappings(
           contacts
-            .filter((c) => !c.notify && !c.name)
+            .filter((c) => !c.notify && !c.name && !c.verifiedName)
             .map((c) => this.lidPairOf(c))
             .filter((p): p is { lid: string; pn: string } => !!p),
         );
@@ -2203,13 +2211,19 @@ export class BaileysStartupService extends ChannelStartupService {
     try {
       if (number) {
         const info = (await this.whatsappNumber({ numbers: [jid] }))?.shift();
-        const picture = await this.profilePicture(info?.jid);
-        const status = await this.getStatus(info?.jid);
-        const business = await this.fetchBusinessProfile(info?.jid);
+        // conectaia: el nombre VERIFICADO de una empresa (usync `business`) va en paralelo y nunca lanza ni tarda más de 3 s.
+        const [picture, status, business, verifiedName] = await Promise.all([
+          this.profilePicture(info?.jid),
+          this.getStatus(info?.jid),
+          this.fetchBusinessProfile(info?.jid),
+          this.verifiedNameOf(info?.jid || jid),
+        ]);
 
         return {
           wuid: info?.jid || jid,
           name: info?.name,
+          // conectaia: nombre verificado de la cuenta de empresa (null si no es empresa). `name` sigue siendo el de la libreta.
+          verifiedName,
           numberExists: info?.exists,
           picture: picture?.profilePictureUrl,
           status: status?.status,
@@ -2238,6 +2252,16 @@ export class BaileysStartupService extends ChannelStartupService {
     } catch {
       return { wuid: jid, name: null, picture: null, status: null, os: null, isBusiness: false };
     }
+  }
+
+  // conectaia: nombre verificado de una cuenta de empresa (ver src/utils/conectaia-verified-name.ts). Nunca lanza.
+  private async verifiedNameOf(jid: string | null | undefined): Promise<string | null> {
+    if (!this.client?.executeUSyncQuery) return null;
+    return fetchVerifiedName(jid, {
+      newQuery: () => new USyncQuery() as any,
+      newUser: (id) => new USyncUser().withId(id),
+      execute: (query) => this.client.executeUSyncQuery(query as any) as any,
+    });
   }
 
   public async offerCall({ number, isVideo, callDuration }: OfferCallDto) {
