@@ -81,6 +81,7 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
+import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
@@ -4305,7 +4306,12 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const sender = isWA.jid;
 
-      await this.client.updateBlockStatus(sender, data.status);
+      // conectaia — WhatsApp ya no acepta bloquear por JID de teléfono (`bad-request`): pide LID + pn_jid (ver helper).
+      const node = await buildBlocklistNode(sender, data.status, {
+        getLIDForPN: (pn) => this.client.signalRepository.lidMapping.getLIDForPN(pn),
+        getPNForLID: (lid) => this.client.signalRepository.lidMapping.getPNForLID(lid),
+      });
+      await this.client.query(node);
 
       return { block: 'success' };
     } catch (error) {
