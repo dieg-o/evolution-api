@@ -124,6 +124,19 @@ export const markChatReadSchema: JSONSchema7 = {
   $id: v4(),
 };
 
+/** conectaia — POST /chat/saveContact: teléfono (dígitos o JID @s.whatsapp.net) y nombre. */
+export const saveContactSchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    number: { type: 'string', minLength: 8, maxLength: 40 },
+    fullName: { type: 'string', minLength: 1, maxLength: 200 },
+    firstName: { type: 'string', maxLength: 100 },
+    saveOnPhone: { type: 'boolean' },
+  },
+  required: ['number', 'fullName'],
+};
+
 export const deleteMessageSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',

@@ -12,6 +12,7 @@ import {
   OnWhatsAppDto,
   PrivacySettingDto,
   ReadMessageDto,
+  SaveContactDto,
   SendPresenceDto,
   UpdateMessageDto,
   WhatsAppNumberDto,
@@ -84,6 +85,7 @@ import { Instance, Message } from '@prisma/client';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
+import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
@@ -3949,6 +3951,34 @@ export class BaileysStartupService extends ChannelStartupService {
       throw new InternalServerErrorException({
         markedChatRead: false,
         message: ['An error occurred while marking the chat as read.', error.toString()],
+      });
+    }
+  }
+
+  /**
+   * conectaia — «Agregar a la agenda». Guarda el contacto en la cuenta de WhatsApp (mutación de app-state `contact`, la
+   * misma de «Nuevo contacto» en WhatsApp Web) y, con `saveOnPhone` (por defecto), pide al teléfono principal que lo
+   * guarde también en su libreta. El contacto no ve nada. Ver utils/conectaia-save-contact.ts.
+   */
+  public async saveContact(data: SaveContactDto) {
+    const jid = contactIndexJid(data.number);
+    if (!jid) throw new BadRequestException('Invalid phone number');
+    const fullName = String(data.fullName ?? '').trim();
+    if (!fullName) throw new BadRequestException('fullName is required');
+    try {
+      let lid: string | null = null;
+      try {
+        lid = (await this.client.signalRepository?.lidMapping?.getLIDForPN(jid)) ?? null;
+      } catch {
+        lid = null;
+      }
+      const action = buildContactAction({ ...data, fullName }, lid);
+      await this.client.addOrEditContact(jid, action);
+      return { savedContact: true, jid, lid: action.lidJid ?? null, saveOnPhone: action.saveOnPrimaryAddressbook };
+    } catch (error) {
+      throw new InternalServerErrorException({
+        savedContact: false,
+        message: ['An error occurred while saving the contact.', error?.toString?.() ?? 'unknown'],
       });
     }
   }

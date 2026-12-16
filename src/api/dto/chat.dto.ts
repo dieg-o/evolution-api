@@ -93,6 +93,14 @@ export class MarkChatReadDto {
   chat?: string;
 }
 
+/** conectaia — «Agregar a la agenda»: guarda el contacto en WhatsApp y, con saveOnPhone (por defecto), en la agenda del teléfono. */
+export class SaveContactDto {
+  number: string;
+  fullName: string;
+  firstName?: string;
+  saveOnPhone?: boolean;
+}
+
 export class PrivacySettingDto {
   readreceipts: WAReadReceiptsValue;
   profile: WAPrivacyValue;

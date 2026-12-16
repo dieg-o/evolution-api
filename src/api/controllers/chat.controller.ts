@@ -11,6 +11,7 @@ import {
   ProfilePictureDto,
   ProfileStatusDto,
   ReadMessageDto,
+  SaveContactDto,
   SendPresenceDto,
   UpdateMessageDto,
   WhatsAppNumberDto,
@@ -41,6 +42,10 @@ export class ChatController {
 
   public async markChatRead({ instanceName }: InstanceDto, data: MarkChatReadDto) {
     return await this.waMonitor.waInstances[instanceName].markChatRead(data);
+  }
+
+  public async saveContact({ instanceName }: InstanceDto, data: SaveContactDto) {
+    return await this.waMonitor.waInstances[instanceName].saveContact(data);
   }
 
   public async deleteMessage({ instanceName }: InstanceDto, data: DeleteMessage) {

@@ -56,6 +56,7 @@ jobs:
             grep -rq "nameIsNotify" dist && grep -rq "logContactsEvent" dist || { echo "FALTA el log appstate en dist"; exit 1; }
             grep -rq "chatReadStateEntries" dist || { echo "FALTA el filtro de CHATS_UPDATE (estado de lectura) en dist"; exit 1; }
             grep -rq "ConectaiaPresenceFilter" dist && grep -rq "markedChatRead" dist || { echo "FALTA el filtro de presencia o markChatRead en dist"; exit 1; }
+            grep -rq "savedContact" dist && grep -rq "saveOnPrimaryAddressbook" dist || { echo "FALTA saveContact en dist"; exit 1; }
             grep -rq "isWebhookEventSubscribed" dist || { echo "FALTA la suscripción GROUP_UPDATE→GROUPS_UPDATE en dist"; exit 1; }
             grep -rq "ConectaiaUSyncBusinessProtocol" dist || { echo "FALTA el nombre verificado de empresas (usync business) en dist"; exit 1; }
             echo "parche presente en node_modules/baileys y dist"'
