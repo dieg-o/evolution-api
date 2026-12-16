@@ -110,16 +110,39 @@ index 8202174..deecd90 100644
          for (const key in globalMutationMap) {
              onMutation(globalMutationMap[key]);
 diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
-index f2e2e10..9b58c3d 100644
+index f2e2e10..ce316ad 100644
 --- a/node_modules/baileys/lib/Socket/messages-recv.js
 +++ b/node_modules/baileys/lib/Socket/messages-recv.js
-@@ -1,4 +1,5 @@
+@@ -1,11 +1,12 @@
  import NodeCache from '@cacheable/node-cache';
 +import { appstateLog } from '../Utils/conectaia-appstate-log.js';
  import { Boom } from '@hapi/boom';
  import { randomBytes } from 'crypto';
  import Long from 'long';
-@@ -586,6 +587,7 @@ export const makeMessagesRecvSocket = (config) => {
+ import { proto } from '../../WAProto/index.js';
+ import { DEFAULT_CACHE_TTLS, KEY_BUNDLE_TYPE, MIN_PREKEY_COUNT } from '../Defaults/index.js';
+ import { WAMessageStatus, WAMessageStubType } from '../Types/index.js';
+-import { aesDecryptCTR, aesEncryptGCM, cleanMessage, Curve, decodeMediaRetryNode, decodeMessageNode, decryptMessageNode, delay, derivePairingCodeKey, encodeBigEndian, encodeSignedDeviceIdentity, extractAddressingContext, getCallStatusFromNode, getHistoryMsg, getNextPreKeys, getStatusFromReceiptType, hkdf, MISSING_KEYS_ERROR_TEXT, NACK_REASONS, NO_MESSAGE_FOUND_ERROR_TEXT, unixTimestampSeconds, xmppPreKey, xmppSignedPreKey } from '../Utils/index.js';
++import { aesDecryptCTR, aesEncryptGCM, cleanMessage, Curve, decodeMediaRetryNode, decodeMessageNode, decryptMessageNode, delay, derivePairingCodeKey, encodeBigEndian, encodeSignedDeviceIdentity, extractAddressingContext, getCallStatusFromNode, getHistoryMsg, getNextPreKeys, getStatusFromReceiptType, hkdf, MISSING_KEYS_ERROR_TEXT, NACK_REASONS, NO_MESSAGE_FOUND_ERROR_TEXT, toNumber, unixTimestampSeconds, xmppPreKey, xmppSignedPreKey } from '../Utils/index.js';
+ import { makeMutex } from '../Utils/make-mutex.js';
+ import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
+ import { extractGroupMetadata } from './groups.js';
+@@ -50,6 +51,14 @@ export const makeMessagesRecvSocket = (config) => {
+         };
+         return sendPeerDataOperationMessage(pdoMessage);
+     };
++    // conectaia: mismos filtros que Baileys 7.2.x / WA Web para pedir al teléfono un mensaje <unavailable>
++    const CONECTAIA_EXCLUDED_PLACEHOLDER_TYPES = new Set([
++        'bot_unavailable_fanout',
++        'hosted_unavailable_fanout',
++        'view_once_unavailable_fanout',
++        'view_once'
++    ]);
++    const CONECTAIA_PLACEHOLDER_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;
+     const requestPlaceholderResend = async (messageKey) => {
+         if (!authState.creds.me?.id) {
+             throw new Boom('Not authenticated');
+@@ -586,6 +595,7 @@ export const makeMessagesRecvSocket = (config) => {
                  const update = getBinaryNodeChild(node, 'collection');
                  if (update) {
                      const name = update.attrs.name;
@@ -127,7 +150,7 @@ index f2e2e10..9b58c3d 100644
                      await resyncAppState([name], false);
                  }
                  break;
-@@ -911,6 +913,18 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -911,6 +921,18 @@ export const makeMessagesRecvSocket = (config) => {
              await sendMessageAck(node);
          }
      };
@@ -146,7 +169,68 @@ index f2e2e10..9b58c3d 100644
      const handleNotification = async (node) => {
          const remoteJid = node.attrs.from;
          if (shouldIgnoreJid(remoteJid) && remoteJid !== S_WHATSAPP_NET) {
-@@ -1171,7 +1185,8 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -988,10 +1010,50 @@ export const makeMessagesRecvSocket = (config) => {
+                 await decrypt();
+                 // message failed to decrypt
+                 if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
+-                    if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT ||
+-                        msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT) {
++                    if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT) {
+                         return sendMessageAck(node);
+                     }
++                    if (msg.messageStubParameters?.[0] === NO_MESSAGE_FOUND_ERROR_TEXT) {
++                        // conectaia: backport de Baileys 7.2.x (TD-EVO-UNAVAILABLE-001). rc.9 ackeaba y descartaba en silencio los
++                        // mensajes que llegan sin cifrar (<unavailable>, típico de cuentas de empresa): nunca llegaban a Evolution.
++                        // Ahora se pide el contenido al teléfono (PDO PLACEHOLDER_MESSAGE_RESEND); la respuesta entra por
++                        // process-message.js como messages.upsert con requestId. El stub se sigue emitiendo para dejar rastro.
++                        const unavailable = getBinaryNodeChild(node, 'unavailable')?.attrs;
++                        const unavailableType = unavailable?.hosted === 'true' ? 'hosted' : unavailable?.type;
++                        if (unavailableType === 'sender_drop' || unavailableType === 'hosted') {
++                            // El teléfono no responde la petición para éstos (chat restringido / servicio seguro de Meta);
++                            // WA Web sólo muestra un aviso. Se emite el stub con el motivo.
++                            msg.messageStubParameters = [NO_MESSAGE_FOUND_ERROR_TEXT, unavailableType];
++                            logger.info({ msgId: msg.key.id, unavailableType }, 'conectaia: unavailable message not resendable');
++                        }
++                        else if (unavailableType && CONECTAIA_EXCLUDED_PLACEHOLDER_TYPES.has(unavailableType)) {
++                            logger.debug({ msgId: msg.key.id, unavailableType }, 'skipping placeholder resend for excluded unavailable type');
++                            return sendMessageAck(node);
++                        }
++                        else if (toNumber(msg.messageTimestamp) > 0 &&
++                            unixTimestampSeconds() - toNumber(msg.messageTimestamp) > CONECTAIA_PLACEHOLDER_MAX_AGE_SECONDS) {
++                            logger.debug({ msgId: msg.key.id }, 'skipping placeholder resend for old message');
++                            return sendMessageAck(node);
++                        }
++                        else {
++                            const cleanKey = {
++                                remoteJid: msg.key.remoteJid,
++                                fromMe: msg.key.fromMe,
++                                id: msg.key.id,
++                                participant: msg.key.participant
++                            };
++                            requestPlaceholderResend(cleanKey)
++                                .then(requestId => {
++                                logger.info({ msgId: msg.key.id, requestId, unavailableType }, 'conectaia: requested placeholder resend for unavailable message');
++                            })
++                                .catch(err => {
++                                logger.warn({ err, msgId: msg.key.id }, 'failed to request placeholder resend for unavailable message');
++                            });
++                        }
++                        await sendMessageAck(node);
++                        // Sin return: sigue a upsertMessage para emitir el stub (Evolution lo ignora por 'Message absent from node')
++                    }
++                    else {
+                     const errorMessage = msg?.messageStubParameters?.[0] || '';
+                     const isPreKeyError = errorMessage.includes('PreKey');
+                     logger.debug(`[handleMessage] Attempting retry request for failed decryption`);
+@@ -1034,6 +1096,7 @@ export const makeMessagesRecvSocket = (config) => {
+                         }
+                         await sendMessageAck(node, NACK_REASONS.UnhandledError);
+                     });
++                    }
+                 }
+                 else {
+                     const isNewsletter = isJidNewsletter(msg.key.remoteJid);
+@@ -1171,7 +1234,8 @@ export const makeMessagesRecvSocket = (config) => {
              ['message', handleMessage],
              ['call', handleCall],
              ['receipt', handleReceipt],
@@ -156,7 +240,7 @@ index f2e2e10..9b58c3d 100644
          ]);
          const nodes = [];
          let isProcessing = false;
-@@ -1220,6 +1235,9 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1220,6 +1284,9 @@ export const makeMessagesRecvSocket = (config) => {
      ws.on('CB:notification', async (node) => {
          await processNode('notification', node, 'handling notification', handleNotification);
      });

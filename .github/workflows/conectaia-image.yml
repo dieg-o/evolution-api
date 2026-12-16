@@ -52,6 +52,7 @@ jobs:
             for f in Signal/lid-mapping.js Utils/history.js Utils/process-message.js Socket/socket.js Utils/conectaia-appstate-log.js Socket/chats.js; do
               grep -q conectaia node_modules/baileys/lib/$f || { echo "FALTA parche en $f"; exit 1; }
             done
+            grep -q "requested placeholder resend for unavailable message" node_modules/baileys/lib/Socket/messages-recv.js || { echo "FALTA la petición al teléfono de mensajes <unavailable> (TD-EVO-UNAVAILABLE-001)"; exit 1; }
             grep -rq "lid-mapping.update" dist || { echo "FALTA el listener en dist"; exit 1; }
             grep -rq "nameIsNotify" dist && grep -rq "logContactsEvent" dist || { echo "FALTA el log appstate en dist"; exit 1; }
             grep -rq "chatReadStateEntries" dist || { echo "FALTA el filtro de CHATS_UPDATE (estado de lectura) en dist"; exit 1; }
