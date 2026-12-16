@@ -43,7 +43,7 @@ index d0a7318..6d0e442 100644
      /**
       * Get LID for PN - Returns device-specific LID based on user mapping
 diff --git a/node_modules/baileys/lib/Socket/chats.js b/node_modules/baileys/lib/Socket/chats.js
-index 8202174..deecd90 100644
+index 8202174..f79a317 100644
 --- a/node_modules/baileys/lib/Socket/chats.js
 +++ b/node_modules/baileys/lib/Socket/chats.js
 @@ -6,6 +6,7 @@ import { ALL_WA_PATCH_NAMES } from '../Types/index.js';
@@ -54,7 +54,20 @@ index 8202174..deecd90 100644
  import processMessage from '../Utils/process-message.js';
  import { getBinaryNodeChild, getBinaryNodeChildren, jidDecode, jidNormalizedUser, reduceBinaryNodeToDictionary, S_WHATSAPP_NET } from '../WABinary/index.js';
  import { USyncQuery, USyncUser } from '../WAUSync/index.js';
-@@ -346,6 +347,8 @@ export const makeChatsSocket = (config) => {
+@@ -29,6 +30,12 @@ export const makeChatsSocket = (config) => {
+     if (!config.placeholderResendCache) {
+         config.placeholderResendCache = placeholderResendCache;
+     }
++    // conectaia (TD-EVO-APPSTATE-KEY-001): colecciones de app-state frenadas por una clave que no tenemos. Como WA Web y Baileys 7.2.x:
++    // se reintentan cuando llega la clave; además se le pide la clave al teléfono (APP_STATE_SYNC_KEY_REQUEST), cosa que rc.9 nunca hacía.
++    const conectaiaBlockedCollections = new Set();
++    /** messages-recv.js pone aquí `requestKeys(keyIds)`: chats.js no tiene relayMessage */
++    const conectaiaAppStateHooks = { requestKeys: undefined };
++    const conectaiaMissingKeyId = (error) => /failed to find key "([^"]+)"/.exec(String(error?.message ?? ''))?.[1];
+     /** helper function to fetch the given app state sync key */
+     const getAppStateSyncKey = async (keyId) => {
+         const { [keyId]: key } = await authState.keys.get('app-state-sync-key', [keyId]);
+@@ -346,10 +353,14 @@ export const makeChatsSocket = (config) => {
          };
      };
      const resyncAppState = ev.createBufferedFunction(async (collections, isInitialSync) => {
@@ -63,7 +76,13 @@ index 8202174..deecd90 100644
          // we use this to determine which events to fire
          // otherwise when we resync from scratch -- all notifications will fire
          const initialVersionMap = {};
-@@ -373,6 +376,7 @@ export const makeChatsSocket = (config) => {
+         const globalMutationMap = {};
++        const conectaiaMissingKeys = new Set();
++        const conectaiaBlockedNow = new Set();
+         await authState.keys.transaction(async () => {
+             const collectionsToHandle = new Set(collections);
+             // in case something goes wrong -- ensure we don't enter a loop that cannot be exited from
+@@ -373,6 +384,7 @@ export const makeChatsSocket = (config) => {
                      }
                      states[name] = state;
                      logger.info(`resyncing ${name} from v${state.version}`);
@@ -71,7 +90,7 @@ index 8202174..deecd90 100644
                      nodes.push({
                          tag: 'collection',
                          attrs: {
-@@ -409,6 +413,7 @@ export const makeChatsSocket = (config) => {
+@@ -409,6 +421,7 @@ export const makeChatsSocket = (config) => {
                              states[name] = newState;
                              Object.assign(globalMutationMap, mutationMap);
                              logger.info(`restored state of ${name} from snapshot to v${newState.version} with mutations`);
@@ -79,7 +98,7 @@ index 8202174..deecd90 100644
                              await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
                          }
                          // only process if there are syncd patches
-@@ -416,9 +421,13 @@ export const makeChatsSocket = (config) => {
+@@ -416,9 +429,13 @@ export const makeChatsSocket = (config) => {
                              const { state: newState, mutationMap } = await decodePatches(name, patches, states[name], getAppStateSyncKey, config.options, initialVersionMap[name], logger, appStateMacVerification.patch);
                              await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
                              logger.info(`synced ${name} to v${newState.version}`);
@@ -93,7 +112,24 @@ index 8202174..deecd90 100644
                          if (hasMorePatches) {
                              logger.info(`${name} has more patches...`);
                          }
-@@ -434,6 +443,7 @@ export const makeChatsSocket = (config) => {
+@@ -428,12 +445,24 @@ export const makeChatsSocket = (config) => {
+                         }
+                     }
+                     catch (error) {
++                        const conectaiaMissingKey = conectaiaMissingKeyId(error);
++                        if (conectaiaMissingKey) {
++                            // conectaia: falta la clave → NO borrar la versión (rc.9 la ponía en null y la próxima vez bajaba todo el snapshot
++                            // viejo, sin el cambio nuevo). Se deja donde estaba, se marca bloqueada y se pide la clave al teléfono.
++                            conectaiaMissingKeys.add(conectaiaMissingKey);
++                            conectaiaBlockedNow.add(name);
++                            conectaiaBlockedCollections.add(name);
++                            appstateLog('resync_blocked_missing_key', { collection: name, keyId: conectaiaMissingKey, keptVersion: initialVersionMap[name] ?? states[name]?.version ?? null });
++                            collectionsToHandle.delete(name);
++                            continue;
++                        }
+                         // if retry attempts overshoot
+                         // or key not found
+                         const isIrrecoverableError = attemptsMap[name] >= MAX_SYNC_ATTEMPTS ||
                              error.output?.statusCode === 404 ||
                              error.name === 'TypeError';
                          logger.info({ name, error: error.stack }, `failed to sync state from version${isIrrecoverableError ? '' : ', removing and trying from scratch'}`);
@@ -101,16 +137,50 @@ index 8202174..deecd90 100644
                          await authState.keys.set({ 'app-state-sync-version': { [name]: null } });
                          // increment number of retries
                          attemptsMap[name] = (attemptsMap[name] || 0) + 1;
-@@ -445,6 +455,7 @@ export const makeChatsSocket = (config) => {
+@@ -445,6 +474,15 @@ export const makeChatsSocket = (config) => {
                  }
              }
          }, authState?.creds?.me?.id || 'resync-app-state');
-+        appstateLog('resync_done', { collections, isInitialSync: !!isInitialSync, ms: Date.now() - conectaiaT0, mutations: Object.keys(globalMutationMap).length, ...summarizeContactMutations(Object.values(globalMutationMap), { listIds: !isInitialSync }) });
++        appstateLog('resync_done', { collections, isInitialSync: !!isInitialSync, ms: Date.now() - conectaiaT0, mutations: Object.keys(globalMutationMap).length, ...(conectaiaBlockedNow.size ? { blocked: [...conectaiaBlockedNow], missingKeys: [...conectaiaMissingKeys] } : {}), ...summarizeContactMutations(Object.values(globalMutationMap), { listIds: !isInitialSync }) });
++        if (conectaiaMissingKeys.size) {
++            const requestKeys = conectaiaAppStateHooks.requestKeys;
++            if (requestKeys) {
++                Promise.resolve()
++                    .then(() => requestKeys([...conectaiaMissingKeys]))
++                    .catch(err => appstateLog('key_request_error', { keyIds: [...conectaiaMissingKeys], message: String(err?.message ?? '').slice(0, 120) }));
++            }
++        }
          const { onMutation } = newAppStateChunkHandler(isInitialSync);
          for (const key in globalMutationMap) {
              onMutation(globalMutationMap[key]);
+@@ -881,6 +919,17 @@ export const makeChatsSocket = (config) => {
+                 break;
+         }
+     });
++    // conectaia: cuando llega una clave de app-state (APP_STATE_SYNC_KEY_SHARE → creds.update myAppStateKeyId), reintentar sólo las
++    // colecciones frenadas por clave faltante (mismo comportamiento que Baileys 7.2.x / WA Web «Blocked → retry on key arrival»).
++    ev.on('creds.update', ({ myAppStateKeyId }) => {
++        if (!myAppStateKeyId || conectaiaBlockedCollections.size === 0) {
++            return;
++        }
++        const collections = [...conectaiaBlockedCollections];
++        conectaiaBlockedCollections.clear();
++        appstateLog('key_arrived', { keyId: myAppStateKeyId, collections });
++        resyncAppState(collections, false).catch(error => onUnexpectedError(error, 'conectaia blocked app-state resync'));
++    });
+     ev.on('connection.update', ({ connection, receivedPendingNotifications }) => {
+         if (connection === 'open') {
+             if (fireInitQueries) {
+@@ -918,6 +967,7 @@ export const makeChatsSocket = (config) => {
+     });
+     return {
+         ...sock,
++        conectaiaAppStateHooks,
+         createCallLink,
+         getBotListV2,
+         processingMutex,
 diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
-index f2e2e10..ce316ad 100644
+index f2e2e10..de751f1 100644
 --- a/node_modules/baileys/lib/Socket/messages-recv.js
 +++ b/node_modules/baileys/lib/Socket/messages-recv.js
 @@ -1,11 +1,12 @@
@@ -127,10 +197,54 @@ index f2e2e10..ce316ad 100644
  import { makeMutex } from '../Utils/make-mutex.js';
  import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
  import { extractGroupMetadata } from './groups.js';
-@@ -50,6 +51,14 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -50,6 +51,58 @@ export const makeMessagesRecvSocket = (config) => {
          };
          return sendPeerDataOperationMessage(pdoMessage);
      };
++    // conectaia (TD-EVO-APPSTATE-KEY-001): pedir al teléfono las claves de app-state que faltan, como WA Web y whatsmeow
++    // (protocolMessage APP_STATE_SYNC_KEY_REQUEST por mensaje «peer» a nuestro propio número). El teléfono responde con
++    // APP_STATE_SYNC_KEY_SHARE, que process-message.js guarda; chats.js reintenta entonces las colecciones frenadas.
++    const CONECTAIA_KEY_REQUEST_COOLDOWN_MS = 10 * 60 * 1000;
++    const conectaiaKeyRequestedAt = new Map();
++    const requestAppStateSyncKeys = async (keyIds) => {
++        if (!authState.creds.me?.id) {
++            throw new Boom('Not authenticated');
++        }
++        const now = Date.now();
++        const due = [...new Set(keyIds)].filter(id => typeof id === 'string' && id && now - (conectaiaKeyRequestedAt.get(id) ?? 0) >= CONECTAIA_KEY_REQUEST_COOLDOWN_MS);
++        if (!due.length) {
++            appstateLog('key_request_skipped', { keyIds, reason: 'cooldown' });
++            return undefined;
++        }
++        for (const id of due)
++            conectaiaKeyRequestedAt.set(id, now);
++        const protocolMessage = {
++            protocolMessage: {
++                type: proto.Message.ProtocolMessage.Type.APP_STATE_SYNC_KEY_REQUEST,
++                appStateSyncKeyRequest: {
++                    keyIds: due.map(id => ({ keyId: Buffer.from(id, 'base64') }))
++                }
++            }
++        };
++        const meJid = jidNormalizedUser(authState.creds.me.id);
++        const msgId = await relayMessage(meJid, protocolMessage, {
++            additionalAttributes: {
++                category: 'peer',
++                push_priority: 'high_force'
++            },
++            additionalNodes: [
++                {
++                    tag: 'meta',
++                    attrs: { appdata: 'default' }
++                }
++            ]
++        });
++        appstateLog('key_request_sent', { keyIds: due, msgId });
++        return msgId;
++    };
++    if (sock.conectaiaAppStateHooks) {
++        sock.conectaiaAppStateHooks.requestKeys = requestAppStateSyncKeys;
++    }
 +    // conectaia: mismos filtros que Baileys 7.2.x / WA Web para pedir al teléfono un mensaje <unavailable>
 +    const CONECTAIA_EXCLUDED_PLACEHOLDER_TYPES = new Set([
 +        'bot_unavailable_fanout',
@@ -142,7 +256,7 @@ index f2e2e10..ce316ad 100644
      const requestPlaceholderResend = async (messageKey) => {
          if (!authState.creds.me?.id) {
              throw new Boom('Not authenticated');
-@@ -586,6 +595,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -586,6 +639,7 @@ export const makeMessagesRecvSocket = (config) => {
                  const update = getBinaryNodeChild(node, 'collection');
                  if (update) {
                      const name = update.attrs.name;
@@ -150,7 +264,7 @@ index f2e2e10..ce316ad 100644
                      await resyncAppState([name], false);
                  }
                  break;
-@@ -911,6 +921,18 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -911,6 +965,18 @@ export const makeMessagesRecvSocket = (config) => {
              await sendMessageAck(node);
          }
      };
@@ -169,7 +283,7 @@ index f2e2e10..ce316ad 100644
      const handleNotification = async (node) => {
          const remoteJid = node.attrs.from;
          if (shouldIgnoreJid(remoteJid) && remoteJid !== S_WHATSAPP_NET) {
-@@ -988,10 +1010,50 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -988,10 +1054,50 @@ export const makeMessagesRecvSocket = (config) => {
                  await decrypt();
                  // message failed to decrypt
                  if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
@@ -222,7 +336,7 @@ index f2e2e10..ce316ad 100644
                      const errorMessage = msg?.messageStubParameters?.[0] || '';
                      const isPreKeyError = errorMessage.includes('PreKey');
                      logger.debug(`[handleMessage] Attempting retry request for failed decryption`);
-@@ -1034,6 +1096,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1034,6 +1140,7 @@ export const makeMessagesRecvSocket = (config) => {
                          }
                          await sendMessageAck(node, NACK_REASONS.UnhandledError);
                      });
@@ -230,7 +344,7 @@ index f2e2e10..ce316ad 100644
                  }
                  else {
                      const isNewsletter = isJidNewsletter(msg.key.remoteJid);
-@@ -1171,7 +1234,8 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1171,7 +1278,8 @@ export const makeMessagesRecvSocket = (config) => {
              ['message', handleMessage],
              ['call', handleCall],
              ['receipt', handleReceipt],
@@ -240,7 +354,7 @@ index f2e2e10..ce316ad 100644
          ]);
          const nodes = [];
          let isProcessing = false;
-@@ -1220,6 +1284,9 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1220,6 +1328,9 @@ export const makeMessagesRecvSocket = (config) => {
      ws.on('CB:notification', async (node) => {
          await processNode('notification', node, 'handling notification', handleNotification);
      });
@@ -250,6 +364,14 @@ index f2e2e10..ce316ad 100644
      ws.on('CB:ack,class:message', (node) => {
          handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'));
      });
+@@ -1267,6 +1378,7 @@ export const makeMessagesRecvSocket = (config) => {
+         rejectCall,
+         fetchMessageHistory,
+         requestPlaceholderResend,
++        requestAppStateSyncKeys,
+         messageRetryManager
+     };
+ };
 diff --git a/node_modules/baileys/lib/Socket/socket.js b/node_modules/baileys/lib/Socket/socket.js
 index fe1aa7f..b9e8dfb 100644
 --- a/node_modules/baileys/lib/Socket/socket.js
