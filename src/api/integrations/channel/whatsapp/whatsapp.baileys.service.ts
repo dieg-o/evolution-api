@@ -85,6 +85,7 @@ import { Instance, Message } from '@prisma/client';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
+import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
 import { createJid } from '@utils/createJid';
@@ -1214,6 +1215,17 @@ export class BaileysStartupService extends ChannelStartupService {
     ) => {
       try {
         for (const received of messages) {
+          // conectaia (TD-WA-NOTICES-001): mensaje de empresa que sólo se ve en el teléfono, o cambio de mensajes
+          // temporales. Va a ConectaIA como aviso del sistema y no sigue el camino de un mensaje normal.
+          const conectaiaNotice = conectaiaNoticeOf(received, type);
+          if (conectaiaNotice) {
+            this.logger.info(`conectaia: notice ${conectaiaNotice.kind} for ${received.key?.id}`);
+            await this.sendDataWebhook(
+              Events.MESSAGES_UPSERT,
+              this.prepareMessage(withConectaiaNotice(received, conectaiaNotice) as proto.IWebMessageInfo),
+            );
+            continue;
+          }
           if (
             received?.messageStubParameters?.some?.((param) =>
               [
