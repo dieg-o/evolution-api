@@ -43,31 +43,42 @@ index d0a7318..6d0e442 100644
      /**
       * Get LID for PN - Returns device-specific LID based on user mapping
 diff --git a/node_modules/baileys/lib/Socket/chats.js b/node_modules/baileys/lib/Socket/chats.js
-index 8202174..f79a317 100644
+index 8202174..e85d99e 100644
 --- a/node_modules/baileys/lib/Socket/chats.js
 +++ b/node_modules/baileys/lib/Socket/chats.js
-@@ -6,6 +6,7 @@ import { ALL_WA_PATCH_NAMES } from '../Types/index.js';
+@@ -6,6 +6,8 @@ import { ALL_WA_PATCH_NAMES } from '../Types/index.js';
  import { SyncState } from '../Types/State.js';
  import { chatModificationToAppPatch, decodePatches, decodeSyncdSnapshot, encodeSyncdPatch, extractSyncdPatches, generateProfilePicture, getHistoryMsg, newLTHashState, processSyncAction } from '../Utils/index.js';
  import { makeMutex } from '../Utils/make-mutex.js';
 +import { appstateLog, summarizeContactMutations } from '../Utils/conectaia-appstate-log.js';
++import { prepareSnapshotRecovery } from '../Utils/conectaia-appstate-recovery.js';
  import processMessage from '../Utils/process-message.js';
  import { getBinaryNodeChild, getBinaryNodeChildren, jidDecode, jidNormalizedUser, reduceBinaryNodeToDictionary, S_WHATSAPP_NET } from '../WABinary/index.js';
  import { USyncQuery, USyncUser } from '../WAUSync/index.js';
-@@ -29,6 +30,12 @@ export const makeChatsSocket = (config) => {
+@@ -29,6 +31,22 @@ export const makeChatsSocket = (config) => {
      if (!config.placeholderResendCache) {
          config.placeholderResendCache = placeholderResendCache;
      }
 +    // conectaia (TD-EVO-APPSTATE-KEY-001): colecciones de app-state frenadas por una clave que no tenemos. Como WA Web y Baileys 7.2.x:
 +    // se reintentan cuando llega la clave; además se le pide la clave al teléfono (APP_STATE_SYNC_KEY_REQUEST), cosa que rc.9 nunca hacía.
 +    const conectaiaBlockedCollections = new Set();
-+    /** messages-recv.js pone aquí `requestKeys(keyIds)`: chats.js no tiene relayMessage */
-+    const conectaiaAppStateHooks = { requestKeys: undefined };
++    /** messages-recv.js pone aquí `requestKeys(keyIds)` y `requestRecovery(collection)`: chats.js no tiene relayMessage */
++    const conectaiaAppStateHooks = { requestKeys: undefined, requestRecovery: undefined };
++    // conectaia (TD-EVO-APPSTATE-RECOVERY-001): desde cuándo está frenada cada colección. Se borra sólo cuando vuelve a sincronizar
++    // (resync sin error o recuperación completa), así sobrevive al reintento de key_arrived.
++    const conectaiaBlockedSince = new Map();
++    const conectaiaRecoveryRequestedAt = new Map();
++    const conectaiaRecoveryTimers = new Map();
++    let conectaiaBlockedRetryInterval;
++    /** si a los 3 min la clave no arregló nada, se pide al teléfono la foto completa de la colección */
++    const CONECTAIA_RECOVERY_AFTER_MS = 3 * 60 * 1000;
++    const CONECTAIA_RECOVERY_COOLDOWN_MS = 20 * 60 * 1000;
++    const CONECTAIA_BLOCKED_RETRY_MS = 10 * 60 * 1000;
 +    const conectaiaMissingKeyId = (error) => /failed to find key "([^"]+)"/.exec(String(error?.message ?? ''))?.[1];
      /** helper function to fetch the given app state sync key */
      const getAppStateSyncKey = async (keyId) => {
          const { [keyId]: key } = await authState.keys.get('app-state-sync-key', [keyId]);
-@@ -346,10 +353,14 @@ export const makeChatsSocket = (config) => {
+@@ -346,10 +364,14 @@ export const makeChatsSocket = (config) => {
          };
      };
      const resyncAppState = ev.createBufferedFunction(async (collections, isInitialSync) => {
@@ -82,7 +93,7 @@ index 8202174..f79a317 100644
          await authState.keys.transaction(async () => {
              const collectionsToHandle = new Set(collections);
              // in case something goes wrong -- ensure we don't enter a loop that cannot be exited from
-@@ -373,6 +384,7 @@ export const makeChatsSocket = (config) => {
+@@ -373,6 +395,7 @@ export const makeChatsSocket = (config) => {
                      }
                      states[name] = state;
                      logger.info(`resyncing ${name} from v${state.version}`);
@@ -90,7 +101,7 @@ index 8202174..f79a317 100644
                      nodes.push({
                          tag: 'collection',
                          attrs: {
-@@ -409,6 +421,7 @@ export const makeChatsSocket = (config) => {
+@@ -409,6 +432,7 @@ export const makeChatsSocket = (config) => {
                              states[name] = newState;
                              Object.assign(globalMutationMap, mutationMap);
                              logger.info(`restored state of ${name} from snapshot to v${newState.version} with mutations`);
@@ -98,7 +109,7 @@ index 8202174..f79a317 100644
                              await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
                          }
                          // only process if there are syncd patches
-@@ -416,9 +429,13 @@ export const makeChatsSocket = (config) => {
+@@ -416,24 +440,44 @@ export const makeChatsSocket = (config) => {
                              const { state: newState, mutationMap } = await decodePatches(name, patches, states[name], getAppStateSyncKey, config.options, initialVersionMap[name], logger, appStateMacVerification.patch);
                              await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
                              logger.info(`synced ${name} to v${newState.version}`);
@@ -112,7 +123,10 @@ index 8202174..f79a317 100644
                          if (hasMorePatches) {
                              logger.info(`${name} has more patches...`);
                          }
-@@ -428,12 +445,24 @@ export const makeChatsSocket = (config) => {
+                         else {
+                             // collection is done with sync
+                             collectionsToHandle.delete(name);
++                            conectaiaMarkUnblocked(name, 'resync');
                          }
                      }
                      catch (error) {
@@ -123,7 +137,10 @@ index 8202174..f79a317 100644
 +                            conectaiaMissingKeys.add(conectaiaMissingKey);
 +                            conectaiaBlockedNow.add(name);
 +                            conectaiaBlockedCollections.add(name);
-+                            appstateLog('resync_blocked_missing_key', { collection: name, keyId: conectaiaMissingKey, keptVersion: initialVersionMap[name] ?? states[name]?.version ?? null });
++                            if (!conectaiaBlockedSince.has(name)) {
++                                conectaiaBlockedSince.set(name, Date.now());
++                            }
++                            appstateLog('resync_blocked_missing_key', { collection: name, keyId: conectaiaMissingKey, keptVersion: initialVersionMap[name] ?? states[name]?.version ?? null, blockedSince: new Date(conectaiaBlockedSince.get(name)).toISOString() });
 +                            collectionsToHandle.delete(name);
 +                            continue;
 +                        }
@@ -137,7 +154,7 @@ index 8202174..f79a317 100644
                          await authState.keys.set({ 'app-state-sync-version': { [name]: null } });
                          // increment number of retries
                          attemptsMap[name] = (attemptsMap[name] || 0) + 1;
-@@ -445,6 +474,15 @@ export const makeChatsSocket = (config) => {
+@@ -445,11 +489,109 @@ export const makeChatsSocket = (config) => {
                  }
              }
          }, authState?.creds?.me?.id || 'resync-app-state');
@@ -150,10 +167,114 @@ index 8202174..f79a317 100644
 +                    .catch(err => appstateLog('key_request_error', { keyIds: [...conectaiaMissingKeys], message: String(err?.message ?? '').slice(0, 120) }));
 +            }
 +        }
++        for (const name of conectaiaBlockedNow) {
++            conectaiaMaybeRequestRecovery(name);
++        }
          const { onMutation } = newAppStateChunkHandler(isInitialSync);
          for (const key in globalMutationMap) {
              onMutation(globalMutationMap[key]);
-@@ -881,6 +919,17 @@ export const makeChatsSocket = (config) => {
+         }
+     });
++    // conectaia (TD-EVO-APPSTATE-RECOVERY-001): escalamiento cuando el teléfono no tiene (o no manda) la clave que falta.
++    function conectaiaMarkUnblocked(name, via) {
++        const since = conectaiaBlockedSince.get(name);
++        conectaiaBlockedSince.delete(name);
++        conectaiaBlockedCollections.delete(name);
++        const timer = conectaiaRecoveryTimers.get(name);
++        if (timer) {
++            clearTimeout(timer);
++            conectaiaRecoveryTimers.delete(name);
++        }
++        if (since) {
++            appstateLog('unblocked', { collection: name, via, blockedMs: Date.now() - since });
++        }
++    }
++    function conectaiaMaybeRequestRecovery(name) {
++        const since = conectaiaBlockedSince.get(name);
++        if (!since) {
++            return;
++        }
++        const wait = since + CONECTAIA_RECOVERY_AFTER_MS - Date.now();
++        if (wait > 0) {
++            if (!conectaiaRecoveryTimers.has(name)) {
++                const timer = setTimeout(() => {
++                    conectaiaRecoveryTimers.delete(name);
++                    conectaiaMaybeRequestRecovery(name);
++                }, wait);
++                timer.unref?.();
++                conectaiaRecoveryTimers.set(name, timer);
++            }
++            return;
++        }
++        const requestRecovery = conectaiaAppStateHooks.requestRecovery;
++        if (!requestRecovery) {
++            return;
++        }
++        const lastAt = conectaiaRecoveryRequestedAt.get(name) ?? 0;
++        if (Date.now() - lastAt < CONECTAIA_RECOVERY_COOLDOWN_MS) {
++            appstateLog('recovery_request_skipped', { collection: name, reason: 'cooldown' });
++            return;
++        }
++        conectaiaRecoveryRequestedAt.set(name, Date.now());
++        Promise.resolve()
++            .then(() => requestRecovery(name))
++            .then(msgId => appstateLog('recovery_request_sent', { collection: name, msgId: msgId ?? null, blockedSince: new Date(since).toISOString() }))
++            .catch(err => appstateLog('recovery_request_error', { collection: name, message: String(err?.message ?? '').slice(0, 120) }));
++    }
++    /** respuesta del teléfono (process-message.js → syncdSnapshotFatalRecoveryResponse): aplicar la foto completa */
++    const conectaiaApplyFatalRecovery = ev.createBufferedFunction(async (response) => {
++        let prepared;
++        try {
++            prepared = await prepareSnapshotRecovery({
++                response,
++                getAppStateSyncKey,
++                getCurrentVersion: async (name) => (await authState.keys.get('app-state-sync-version', [name]))[name]?.version
++            });
++        }
++        catch (error) {
++            appstateLog('recovery_error', { message: String(error?.message ?? '').slice(0, 120) });
++            return;
++        }
++        const { collection } = prepared;
++        if (prepared.skipped) {
++            appstateLog('recovery_skipped', { collection, reason: prepared.skipped, version: prepared.version, currentVersion: prepared.currentVersion });
++            return;
++        }
++        // con registros sin clave el mapa de índices queda incompleto: los nombres se aplican igual, pero el estado no se guarda
++        const complete = prepared.missingKeyRecords === 0;
++        if (complete) {
++            await authState.keys.transaction(async () => {
++                await authState.keys.set({ 'app-state-sync-version': { [collection]: prepared.state } });
++            }, authState?.creds?.me?.id || 'conectaia-recovery');
++        }
++        const { onMutation } = newAppStateChunkHandler(false);
++        for (const mutation of prepared.mutations) {
++            onMutation(mutation);
++        }
++        appstateLog('recovery_applied', { collection, version: prepared.version, previousVersion: prepared.currentVersion ?? null, records: prepared.records, stateSaved: complete, missingKeyRecords: prepared.missingKeyRecords, ...(prepared.missingKeyIds.length ? { missingKeyIds: prepared.missingKeyIds } : {}), ...summarizeContactMutations(prepared.mutations, { listIds: false }) });
++        if (complete) {
++            conectaiaMarkUnblocked(collection, 'recovery');
++            // parches posteriores a la versión recuperada
++            resyncAppState([collection], false).catch(error => onUnexpectedError(error, 'conectaia post-recovery app-state resync'));
++        }
++    });
++    const conectaiaOnFatalRecovery = (response) => {
++        conectaiaApplyFatalRecovery(response).catch(error => onUnexpectedError(error, 'conectaia app-state recovery'));
++    };
+     /**
+      * fetch the profile picture of a user/group
+      * type = "preview" for a low res picture
+@@ -848,7 +990,8 @@ export const makeChatsSocket = (config) => {
+                 keyStore: authState.keys,
+                 logger,
+                 options: config.options,
+-                getMessage
++                getMessage,
++                onConectaiaFatalRecovery: conectaiaOnFatalRecovery
+             })
+         ]);
+         // If the app state key arrives and we are waiting to sync, trigger the sync now.
+@@ -881,6 +1024,41 @@ export const makeChatsSocket = (config) => {
                  break;
          }
      });
@@ -168,10 +289,34 @@ index 8202174..f79a317 100644
 +        appstateLog('key_arrived', { keyId: myAppStateKeyId, collections });
 +        resyncAppState(collections, false).catch(error => onUnexpectedError(error, 'conectaia blocked app-state resync'));
 +    });
++    // conectaia: mientras haya colecciones frenadas, reintentar cada 10 min (cada reintento puede volver a pedir clave y foto completa)
++    ev.on('connection.update', ({ connection }) => {
++        if (connection === 'open' && !conectaiaBlockedRetryInterval) {
++            conectaiaBlockedRetryInterval = setInterval(() => {
++                if (!conectaiaBlockedSince.size || syncState !== SyncState.Online) {
++                    return;
++                }
++                const collections = [...conectaiaBlockedSince.keys()];
++                appstateLog('blocked_retry', { collections });
++                resyncAppState(collections, false).catch(error => onUnexpectedError(error, 'conectaia periodic blocked app-state resync'));
++            }, CONECTAIA_BLOCKED_RETRY_MS);
++            conectaiaBlockedRetryInterval.unref?.();
++        }
++        if (connection === 'close') {
++            if (conectaiaBlockedRetryInterval) {
++                clearInterval(conectaiaBlockedRetryInterval);
++                conectaiaBlockedRetryInterval = undefined;
++            }
++            for (const timer of conectaiaRecoveryTimers.values()) {
++                clearTimeout(timer);
++            }
++            conectaiaRecoveryTimers.clear();
++        }
++    });
      ev.on('connection.update', ({ connection, receivedPendingNotifications }) => {
          if (connection === 'open') {
              if (fireInitQueries) {
-@@ -918,6 +967,7 @@ export const makeChatsSocket = (config) => {
+@@ -918,6 +1096,7 @@ export const makeChatsSocket = (config) => {
      });
      return {
          ...sock,
@@ -180,12 +325,13 @@ index 8202174..f79a317 100644
          getBotListV2,
          processingMutex,
 diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
-index f2e2e10..de751f1 100644
+index f2e2e10..9561300 100644
 --- a/node_modules/baileys/lib/Socket/messages-recv.js
 +++ b/node_modules/baileys/lib/Socket/messages-recv.js
-@@ -1,11 +1,12 @@
+@@ -1,11 +1,13 @@
  import NodeCache from '@cacheable/node-cache';
 +import { appstateLog } from '../Utils/conectaia-appstate-log.js';
++import { buildFatalRecoveryRequest } from '../Utils/conectaia-appstate-recovery.js';
  import { Boom } from '@hapi/boom';
  import { randomBytes } from 'crypto';
  import Long from 'long';
@@ -197,7 +343,7 @@ index f2e2e10..de751f1 100644
  import { makeMutex } from '../Utils/make-mutex.js';
  import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
  import { extractGroupMetadata } from './groups.js';
-@@ -50,6 +51,58 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -50,6 +52,62 @@ export const makeMessagesRecvSocket = (config) => {
          };
          return sendPeerDataOperationMessage(pdoMessage);
      };
@@ -242,8 +388,12 @@ index f2e2e10..de751f1 100644
 +        appstateLog('key_request_sent', { keyIds: due, msgId });
 +        return msgId;
 +    };
++    // conectaia (TD-EVO-APPSTATE-RECOVERY-001): pedir al teléfono la foto completa de una colección (COMPANION_SYNCD_SNAPSHOT_FATAL_RECOVERY,
++    // como whatsmeow). La respuesta llega como PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE y la aplica chats.js.
++    const requestAppStateRecovery = async (collectionName) => sendPeerDataOperationMessage(buildFatalRecoveryRequest(collectionName));
 +    if (sock.conectaiaAppStateHooks) {
 +        sock.conectaiaAppStateHooks.requestKeys = requestAppStateSyncKeys;
++        sock.conectaiaAppStateHooks.requestRecovery = requestAppStateRecovery;
 +    }
 +    // conectaia: mismos filtros que Baileys 7.2.x / WA Web para pedir al teléfono un mensaje <unavailable>
 +    const CONECTAIA_EXCLUDED_PLACEHOLDER_TYPES = new Set([
@@ -256,7 +406,7 @@ index f2e2e10..de751f1 100644
      const requestPlaceholderResend = async (messageKey) => {
          if (!authState.creds.me?.id) {
              throw new Boom('Not authenticated');
-@@ -586,6 +639,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -586,6 +644,7 @@ export const makeMessagesRecvSocket = (config) => {
                  const update = getBinaryNodeChild(node, 'collection');
                  if (update) {
                      const name = update.attrs.name;
@@ -264,7 +414,7 @@ index f2e2e10..de751f1 100644
                      await resyncAppState([name], false);
                  }
                  break;
-@@ -911,6 +965,18 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -911,6 +970,18 @@ export const makeMessagesRecvSocket = (config) => {
              await sendMessageAck(node);
          }
      };
@@ -283,7 +433,7 @@ index f2e2e10..de751f1 100644
      const handleNotification = async (node) => {
          const remoteJid = node.attrs.from;
          if (shouldIgnoreJid(remoteJid) && remoteJid !== S_WHATSAPP_NET) {
-@@ -988,10 +1054,50 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -988,10 +1059,50 @@ export const makeMessagesRecvSocket = (config) => {
                  await decrypt();
                  // message failed to decrypt
                  if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
@@ -336,7 +486,7 @@ index f2e2e10..de751f1 100644
                      const errorMessage = msg?.messageStubParameters?.[0] || '';
                      const isPreKeyError = errorMessage.includes('PreKey');
                      logger.debug(`[handleMessage] Attempting retry request for failed decryption`);
-@@ -1034,6 +1140,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1034,6 +1145,7 @@ export const makeMessagesRecvSocket = (config) => {
                          }
                          await sendMessageAck(node, NACK_REASONS.UnhandledError);
                      });
@@ -344,7 +494,7 @@ index f2e2e10..de751f1 100644
                  }
                  else {
                      const isNewsletter = isJidNewsletter(msg.key.remoteJid);
-@@ -1171,7 +1278,8 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1171,7 +1283,8 @@ export const makeMessagesRecvSocket = (config) => {
              ['message', handleMessage],
              ['call', handleCall],
              ['receipt', handleReceipt],
@@ -354,7 +504,7 @@ index f2e2e10..de751f1 100644
          ]);
          const nodes = [];
          let isProcessing = false;
-@@ -1220,6 +1328,9 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1220,6 +1333,9 @@ export const makeMessagesRecvSocket = (config) => {
      ws.on('CB:notification', async (node) => {
          await processNode('notification', node, 'handling notification', handleNotification);
      });
@@ -364,11 +514,12 @@ index f2e2e10..de751f1 100644
      ws.on('CB:ack,class:message', (node) => {
          handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'));
      });
-@@ -1267,6 +1378,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1267,6 +1383,8 @@ export const makeMessagesRecvSocket = (config) => {
          rejectCall,
          fetchMessageHistory,
          requestPlaceholderResend,
 +        requestAppStateSyncKeys,
++        requestAppStateRecovery,
          messageRetryManager
      };
  };
@@ -461,6 +612,197 @@ index 0000000..7cae685
 +    }
 +    return { contactActions, withFullName, idKinds: kinds, withLid, withPn, ...(listIds ? { ids, idsTruncated: contactActions > ids.length } : {}) };
 +};
+diff --git a/node_modules/baileys/lib/Utils/conectaia-appstate-recovery.js b/node_modules/baileys/lib/Utils/conectaia-appstate-recovery.js
+new file mode 100644
+index 0000000..e59968b
+--- /dev/null
++++ b/node_modules/baileys/lib/Utils/conectaia-appstate-recovery.js
+@@ -0,0 +1,185 @@
++/**
++ * conectaia (TD-EVO-APPSTATE-RECOVERY-001) — «recuperación fatal» de una colección de app-state, como WA Web y whatsmeow.
++ * Cuando una colección (p. ej. la agenda, critical_unblock_low) queda frenada porque falta una clave que el teléfono ya no tiene,
++ * se le pide al teléfono una foto completa de la colección en texto plano (PeerDataOperationRequest tipo
++ * COMPANION_SYNCD_SNAPSHOT_FATAL_RECOVERY). El teléfono responde con SyncdSnapshotRecovery (gzip opcional), que no está en WAProto
++ * de rc.9 y se decodifica aquí a mano:
++ *   message SyncdSnapshotRecovery { SyncdVersion version = 1; string collectionName = 2; repeated SyncdPlainTextRecord mutationRecords = 3; bytes collectionLthash = 4; }
++ *   message SyncdPlainTextRecord  { SyncActionData value = 1; bytes keyID = 2; bytes mac = 3; }
++ *   message SyncdVersion          { uint64 version = 1; }
++ * Nunca se registran nombres ni contenidos: sólo conteos, versiones e ids de clave.
++ */
++import { gunzipSync } from 'zlib';
++import $protobuf from 'protobufjs/minimal.js';
++import { proto } from '../../WAProto/index.js';
++import { hkdf, hmacSign } from './crypto.js';
++import { toNumber } from './generics.js';
++const { Reader, Writer } = $protobuf;
++export const CONECTAIA_FATAL_RECOVERY_TYPE = proto.Message.PeerDataOperationRequestType.COMPANION_SYNCD_SNAPSHOT_FATAL_RECOVERY;
++/** PDO que se manda a nuestro propio número (vía sendPeerDataOperationMessage) para pedir la foto completa de una colección */
++export const buildFatalRecoveryRequest = (collectionName, nowMs = Date.now()) => ({
++    peerDataOperationRequestType: CONECTAIA_FATAL_RECOVERY_TYPE,
++    syncdCollectionFatalRecoveryRequest: {
++        collectionName,
++        timestamp: Math.floor(nowMs / 1000)
++    }
++});
++const decodeVersion = (bytes) => {
++    const r = Reader.create(bytes);
++    let version;
++    while (r.pos < r.len) {
++        const tag = r.uint32();
++        if (tag >>> 3 === 1 && (tag & 7) === 0) {
++            version = toNumber(r.uint64());
++        }
++        else {
++            r.skipType(tag & 7);
++        }
++    }
++    return version;
++};
++const decodePlainTextRecord = (bytes) => {
++    const r = Reader.create(bytes);
++    const record = { value: undefined, keyId: undefined, mac: undefined };
++    while (r.pos < r.len) {
++        const tag = r.uint32();
++        switch (tag >>> 3) {
++            case 1:
++                record.value = proto.SyncActionData.decode(r.bytes());
++                break;
++            case 2:
++                record.keyId = Buffer.from(r.bytes());
++                break;
++            case 3:
++                record.mac = Buffer.from(r.bytes());
++                break;
++            default:
++                r.skipType(tag & 7);
++        }
++    }
++    return record;
++};
++export const decodeSyncdSnapshotRecovery = (bytes) => {
++    const r = Reader.create(bytes);
++    const out = { version: undefined, collectionName: undefined, records: [], lthash: undefined };
++    while (r.pos < r.len) {
++        const tag = r.uint32();
++        switch (tag >>> 3) {
++            case 1:
++                out.version = decodeVersion(r.bytes());
++                break;
++            case 2:
++                out.collectionName = r.string();
++                break;
++            case 3:
++                out.records.push(decodePlainTextRecord(r.bytes()));
++                break;
++            case 4:
++                out.lthash = Buffer.from(r.bytes());
++                break;
++            default:
++                r.skipType(tag & 7);
++        }
++    }
++    return out;
++};
++/** Inverso de decodeSyncdSnapshotRecovery (sólo para pruebas) */
++export const encodeSyncdSnapshotRecovery = ({ version, collectionName, records, lthash }) => {
++    const w = Writer.create();
++    if (version !== undefined) {
++        w.uint32(10).bytes(Writer.create().uint32(8).uint64(version).finish());
++    }
++    if (collectionName !== undefined) {
++        w.uint32(18).string(collectionName);
++    }
++    for (const rec of records || []) {
++        const rw = Writer.create();
++        if (rec.value) {
++            rw.uint32(10).bytes(proto.SyncActionData.encode(rec.value).finish());
++        }
++        if (rec.keyId) {
++            rw.uint32(18).bytes(rec.keyId);
++        }
++        if (rec.mac) {
++            rw.uint32(26).bytes(rec.mac);
++        }
++        w.uint32(26).bytes(rw.finish());
++    }
++    if (lthash) {
++        w.uint32(34).bytes(lthash);
++    }
++    return Buffer.from(w.finish());
++};
++/** misma derivación que mutationKeys() de chat-utils.js (no exportada en rc.9); sólo hace falta la indexKey */
++const deriveIndexKey = async (keyData) => (await hkdf(keyData, 160, { info: 'WhatsApp Mutation Keys' })).slice(0, 32);
++/**
++ * Convierte la respuesta del teléfono en un estado LTHash + mutaciones (como ProcessRecovery de whatsmeow).
++ * - `skipped: 'not_newer'` si ya estamos en esa versión o más adelante.
++ * - `missingKeyIds`: registros cuya clave no tenemos; sus nombres igual se aplican, pero el estado queda incompleto y NO debe
++ *   guardarse (un parche posterior que toque ese índice rompería el LTHash).
++ */
++export const prepareSnapshotRecovery = async ({ response, getAppStateSyncKey, getCurrentVersion }) => {
++    let bytes = Buffer.from(response?.collectionSnapshot ?? []);
++    if (!bytes.length) {
++        throw new Error('recovery response without snapshot');
++    }
++    if (response.isCompressed) {
++        bytes = gunzipSync(bytes);
++    }
++    const recovery = decodeSyncdSnapshotRecovery(bytes);
++    const collection = recovery.collectionName;
++    if (!collection) {
++        throw new Error('recovery snapshot without collection name');
++    }
++    if (!recovery.lthash || recovery.lthash.length !== 128) {
++        throw new Error(`recovery snapshot with invalid lthash (${recovery.lthash?.length ?? 0} bytes)`);
++    }
++    const version = recovery.version ?? 0;
++    const currentVersion = await getCurrentVersion(collection);
++    if (typeof currentVersion === 'number' && currentVersion >= version) {
++        return { skipped: 'not_newer', collection, version, currentVersion };
++    }
++    const indexKeys = new Map();
++    const indexValueMap = {};
++    const mutations = [];
++    const missingKeyIds = new Set();
++    let missingKeyRecords = 0;
++    for (const record of recovery.records) {
++        const syncAction = record.value;
++        if (!syncAction?.index?.length) {
++            continue;
++        }
++        const keyId = record.keyId?.length ? record.keyId.toString('base64') : '';
++        if (!indexKeys.has(keyId)) {
++            const keyObj = keyId ? await getAppStateSyncKey(keyId) : undefined;
++            indexKeys.set(keyId, keyObj?.keyData?.length ? await deriveIndexKey(keyObj.keyData) : null);
++        }
++        const indexKey = indexKeys.get(keyId);
++        if (indexKey && record.mac?.length) {
++            const indexMac = hmacSign(syncAction.index, indexKey);
++            indexValueMap[Buffer.from(indexMac).toString('base64')] = { valueMac: record.mac };
++        }
++        else {
++            missingKeyRecords++;
++            missingKeyIds.add(keyId || '(none)');
++        }
++        let index;
++        try {
++            index = JSON.parse(Buffer.from(syncAction.index).toString());
++        }
++        catch {
++            continue;
++        }
++        mutations.push({ syncAction, index });
++    }
++    return {
++        collection,
++        version,
++        currentVersion,
++        state: { version, hash: recovery.lthash, indexValueMap },
++        mutations,
++        records: recovery.records.length,
++        missingKeyRecords,
++        missingKeyIds: [...missingKeyIds]
++    };
++};
 diff --git a/node_modules/baileys/lib/Utils/history.js b/node_modules/baileys/lib/Utils/history.js
 index 87222ad..1d01d1f 100644
 --- a/node_modules/baileys/lib/Utils/history.js
@@ -496,10 +838,27 @@ index 87222ad..1d01d1f 100644
          progress: item.progress
      };
 diff --git a/node_modules/baileys/lib/Utils/process-message.js b/node_modules/baileys/lib/Utils/process-message.js
-index 7927483..10c2d37 100644
+index 7927483..b076035 100644
 --- a/node_modules/baileys/lib/Utils/process-message.js
 +++ b/node_modules/baileys/lib/Utils/process-message.js
-@@ -146,6 +146,19 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+@@ -5,6 +5,7 @@ import { areJidsSameUser, isHostedLidUser, isHostedPnUser, isJidBroadcast, isJid
+ import { aesDecryptGCM, hmacSign } from './crypto.js';
+ import { getKeyAuthor, toNumber } from './generics.js';
+ import { downloadAndProcessHistorySyncNotification } from './history.js';
++import { appstateLog } from './conectaia-appstate-log.js';
+ const REAL_MSG_STUB_TYPES = new Set([
+     WAMessageStubType.CALL_MISSED_GROUP_VIDEO,
+     WAMessageStubType.CALL_MISSED_GROUP_VOICE,
+@@ -124,7 +125,7 @@ export function decryptEventResponse({ encPayload, encIv }, { eventCreatorJid, e
+         return Buffer.from(txt);
+     }
+ }
+-const processMessage = async (message, { shouldProcessHistoryMsg, placeholderResendCache, ev, creds, signalRepository, keyStore, logger, options, getMessage }) => {
++const processMessage = async (message, { shouldProcessHistoryMsg, placeholderResendCache, ev, creds, signalRepository, keyStore, logger, options, getMessage, onConectaiaFatalRecovery }) => {
+     const meId = creds.me.id;
+     const { accountSettings } = creds;
+     const chat = { id: jidNormalizedUser(getChatId(message.key)) };
+@@ -146,6 +147,19 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
      }
      const protocolMsg = content?.protocolMessage;
      if (protocolMsg) {
@@ -519,7 +878,7 @@ index 7927483..10c2d37 100644
          switch (protocolMsg.type) {
              case proto.Message.ProtocolMessage.Type.HISTORY_SYNC_NOTIFICATION:
                  const histNotification = protocolMsg.historySyncNotification;
-@@ -168,6 +181,15 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+@@ -168,6 +182,15 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
                          });
                      }
                      const data = await downloadAndProcessHistorySyncNotification(histNotification, options);
@@ -535,3 +894,54 @@ index 7927483..10c2d37 100644
                      ev.emit('messaging-history.set', {
                          ...data,
                          isLatest: histNotification.syncType !== proto.HistorySync.HistorySyncType.ON_DEMAND ? isLatest : undefined,
+@@ -179,17 +202,32 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+                 const keys = protocolMsg.appStateSyncKeyShare.keys;
+                 if (keys?.length) {
+                     let newAppStateSyncKeyId = '';
++                    // conectaia (TD-EVO-APPSTATE-RECOVERY-001): registrar TODAS las claves que manda el teléfono (antes sólo se veía la
++                    // última) y no guardar las que vienen vacías (= el teléfono tampoco la tiene, como hace whatsmeow).
++                    const conectaiaKeyIds = [];
++                    const conectaiaEmptyKeyIds = [];
+                     await keyStore.transaction(async () => {
+                         const newKeys = [];
+                         for (const { keyData, keyId } of keys) {
++                            if (!keyId?.keyId?.length) {
++                                continue;
++                            }
+                             const strKeyId = Buffer.from(keyId.keyId).toString('base64');
++                            conectaiaKeyIds.push(strKeyId);
++                            if (!keyData?.keyData?.length) {
++                                conectaiaEmptyKeyIds.push(strKeyId);
++                                continue;
++                            }
+                             newKeys.push(strKeyId);
+                             await keyStore.set({ 'app-state-sync-key': { [strKeyId]: keyData } });
+                             newAppStateSyncKeyId = strKeyId;
+                         }
+                         logger?.info({ newAppStateSyncKeyId, newKeys }, 'injecting new app state sync keys');
+                     }, meId);
+-                    ev.emit('creds.update', { myAppStateKeyId: newAppStateSyncKeyId });
++                    appstateLog('key_share_received', { keyIds: conectaiaKeyIds, ...(conectaiaEmptyKeyIds.length ? { emptyKeyIds: conectaiaEmptyKeyIds } : {}) });
++                    if (newAppStateSyncKeyId) {
++                        ev.emit('creds.update', { myAppStateKeyId: newAppStateSyncKeyId });
++                    }
+                 }
+                 else {
+                     logger?.info({ protocolMsg }, 'recv app state sync with 0 keys');
+@@ -219,6 +257,16 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+                     // TODO: IMPLEMENT HISTORY SYNC ETC (sticker uploads etc.).
+                     const { peerDataOperationResult } = response;
+                     for (const result of peerDataOperationResult) {
++                        // conectaia (TD-EVO-APPSTATE-RECOVERY-001): foto completa de una colección de app-state pedida al teléfono
++                        const conectaiaRecovery = result.syncdSnapshotFatalRecoveryResponse;
++                        //eslint-disable-next-line max-depth
++                        if (conectaiaRecovery) {
++                            appstateLog('recovery_response_received', { stanzaId: response.stanzaId ?? null, bytes: conectaiaRecovery.collectionSnapshot?.length ?? 0, compressed: !!conectaiaRecovery.isCompressed });
++                            //eslint-disable-next-line max-depth
++                            if (onConectaiaFatalRecovery) {
++                                onConectaiaFatalRecovery(conectaiaRecovery);
++                            }
++                        }
+                         const { placeholderMessageResendResponse: retryResponse } = result;
+                         //eslint-disable-next-line max-depth
+                         if (retryResponse) {
