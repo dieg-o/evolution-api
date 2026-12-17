@@ -64,7 +64,7 @@ async function main() {
   assert.equal(req.syncdCollectionFatalRecoveryRequest.collectionName, COLLECTION);
   assert.equal(Number(req.syncdCollectionFatalRecoveryRequest.timestamp), 1_800_000_123);
   // messages-recv lo manda con sendPeerDataOperationMessage y lo deja en el hook
-  assert.match(recvSrc, /const requestAppStateRecovery = async \(collectionName\) => sendPeerDataOperationMessage\(buildFatalRecoveryRequest\(collectionName\)\)/);
+  assert.match(recvSrc, /const requestAppStateRecovery = async \(collectionName\) =>[\s\S]{0,40}sendPeerDataOperationMessage\(buildFatalRecoveryRequest\(collectionName\)\)/);
   assert.match(recvSrc, /sock\.conectaiaAppStateHooks\.requestRecovery = requestAppStateRecovery/);
 
   // 2. Estado real armado por Baileys: dos contactos con la clave que sí tenemos (encodeSyncdPatch = lo que haría el teléfono)

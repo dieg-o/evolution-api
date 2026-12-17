@@ -325,7 +325,7 @@ index 8202174..e85d99e 100644
          getBotListV2,
          processingMutex,
 diff --git a/node_modules/baileys/lib/Socket/messages-recv.js b/node_modules/baileys/lib/Socket/messages-recv.js
-index f2e2e10..9561300 100644
+index f2e2e10..5ac0971 100644
 --- a/node_modules/baileys/lib/Socket/messages-recv.js
 +++ b/node_modules/baileys/lib/Socket/messages-recv.js
 @@ -1,11 +1,13 @@
@@ -343,7 +343,7 @@ index f2e2e10..9561300 100644
  import { makeMutex } from '../Utils/make-mutex.js';
  import { areJidsSameUser, binaryNodeToString, getAllBinaryNodeChildren, getBinaryNodeChild, getBinaryNodeChildBuffer, getBinaryNodeChildren, getBinaryNodeChildString, isJidGroup, isJidNewsletter, isJidStatusBroadcast, isLidUser, isPnUser, jidDecode, jidNormalizedUser, S_WHATSAPP_NET } from '../WABinary/index.js';
  import { extractGroupMetadata } from './groups.js';
-@@ -50,6 +52,62 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -50,6 +52,76 @@ export const makeMessagesRecvSocket = (config) => {
          };
          return sendPeerDataOperationMessage(pdoMessage);
      };
@@ -351,6 +351,15 @@ index f2e2e10..9561300 100644
 +    // (protocolMessage APP_STATE_SYNC_KEY_REQUEST por mensaje «peer» a nuestro propio número). El teléfono responde con
 +    // APP_STATE_SYNC_KEY_SHARE, que process-message.js guarda; chats.js reintenta entonces las colecciones frenadas.
 +    const CONECTAIA_KEY_REQUEST_COOLDOWN_MS = 10 * 60 * 1000;
++    // conectaia (TD-EVO-PEER-TRACE-001): ids de los mensajes «peer» que mandamos al teléfono, para registrar sus acuses/reintentos.
++    const conectaiaPeerSent = new Set();
++    const conectaiaTrackPeerSent = (msgId) => {
++        if (!msgId)
++            return;
++        conectaiaPeerSent.add(msgId);
++        if (conectaiaPeerSent.size > 50)
++            conectaiaPeerSent.delete(conectaiaPeerSent.values().next().value);
++    };
 +    const conectaiaKeyRequestedAt = new Map();
 +    const requestAppStateSyncKeys = async (keyIds) => {
 +        if (!authState.creds.me?.id) {
@@ -386,11 +395,16 @@ index f2e2e10..9561300 100644
 +            ]
 +        });
 +        appstateLog('key_request_sent', { keyIds: due, msgId });
++        conectaiaTrackPeerSent(msgId);
 +        return msgId;
 +    };
 +    // conectaia (TD-EVO-APPSTATE-RECOVERY-001): pedir al teléfono la foto completa de una colección (COMPANION_SYNCD_SNAPSHOT_FATAL_RECOVERY,
 +    // como whatsmeow). La respuesta llega como PEER_DATA_OPERATION_REQUEST_RESPONSE_MESSAGE y la aplica chats.js.
-+    const requestAppStateRecovery = async (collectionName) => sendPeerDataOperationMessage(buildFatalRecoveryRequest(collectionName));
++    const requestAppStateRecovery = async (collectionName) => {
++        const msgId = await sendPeerDataOperationMessage(buildFatalRecoveryRequest(collectionName));
++        conectaiaTrackPeerSent(msgId);
++        return msgId;
++    };
 +    if (sock.conectaiaAppStateHooks) {
 +        sock.conectaiaAppStateHooks.requestKeys = requestAppStateSyncKeys;
 +        sock.conectaiaAppStateHooks.requestRecovery = requestAppStateRecovery;
@@ -406,7 +420,7 @@ index f2e2e10..9561300 100644
      const requestPlaceholderResend = async (messageKey) => {
          if (!authState.creds.me?.id) {
              throw new Boom('Not authenticated');
-@@ -586,6 +644,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -586,6 +658,7 @@ export const makeMessagesRecvSocket = (config) => {
                  const update = getBinaryNodeChild(node, 'collection');
                  if (update) {
                      const name = update.attrs.name;
@@ -414,7 +428,22 @@ index f2e2e10..9561300 100644
                      await resyncAppState([name], false);
                  }
                  break;
-@@ -911,6 +970,18 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -854,6 +927,14 @@ export const makeMessagesRecvSocket = (config) => {
+             const items = getBinaryNodeChildren(content[0], 'item');
+             ids.push(...items.map(i => i.attrs.id));
+         }
++        if (isNodeFromMe && (attrs.type === 'retry' || attrs.type === 'peer_msg' || ids.some(id => conectaiaPeerSent.has(id)))) {
++            appstateLog('own_receipt', {
++                type: attrs.type ?? 'delivery',
++                ids: ids.filter(id => conectaiaPeerSent.has(id)),
++                device: jidDecode(attrs.participant || attrs.from)?.device ?? null,
++                retryCount: getBinaryNodeChild(node, 'retry')?.attrs?.count ?? null
++            });
++        }
+         try {
+             await Promise.all([
+                 processingMutex.mutex(async () => {
+@@ -911,6 +992,18 @@ export const makeMessagesRecvSocket = (config) => {
              await sendMessageAck(node);
          }
      };
@@ -433,8 +462,21 @@ index f2e2e10..9561300 100644
      const handleNotification = async (node) => {
          const remoteJid = node.attrs.from;
          if (shouldIgnoreJid(remoteJid) && remoteJid !== S_WHATSAPP_NET) {
-@@ -988,10 +1059,50 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -986,12 +1079,63 @@ export const makeMessagesRecvSocket = (config) => {
+         try {
+             await processingMutex.mutex(async () => {
                  await decrypt();
++                if (category === 'peer') {
++                    // conectaia (TD-EVO-PEER-TRACE-001): rc.9 ignora en silencio un mensaje «peer» que no se pudo descifrar.
++                    appstateLog('peer_msg_in', {
++                        msgId: msg.key.id,
++                        fromMe: !!msg.key.fromMe,
++                        device: jidDecode(author)?.device ?? null,
++                        stub: msg.messageStubType ?? null,
++                        stubReason: msg.messageStubParameters?.[0] ?? null,
++                        protocolType: msg.message?.protocolMessage?.type ?? null
++                    });
++                }
                  // message failed to decrypt
                  if (msg.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT && msg.category !== 'peer') {
 -                    if (msg?.messageStubParameters?.[0] === MISSING_KEYS_ERROR_TEXT ||
@@ -486,7 +528,7 @@ index f2e2e10..9561300 100644
                      const errorMessage = msg?.messageStubParameters?.[0] || '';
                      const isPreKeyError = errorMessage.includes('PreKey');
                      logger.debug(`[handleMessage] Attempting retry request for failed decryption`);
-@@ -1034,6 +1145,7 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1034,6 +1178,7 @@ export const makeMessagesRecvSocket = (config) => {
                          }
                          await sendMessageAck(node, NACK_REASONS.UnhandledError);
                      });
@@ -494,7 +536,7 @@ index f2e2e10..9561300 100644
                  }
                  else {
                      const isNewsletter = isJidNewsletter(msg.key.remoteJid);
-@@ -1171,7 +1283,8 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1171,7 +1316,8 @@ export const makeMessagesRecvSocket = (config) => {
              ['message', handleMessage],
              ['call', handleCall],
              ['receipt', handleReceipt],
@@ -504,7 +546,7 @@ index f2e2e10..9561300 100644
          ]);
          const nodes = [];
          let isProcessing = false;
-@@ -1220,6 +1333,9 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1220,6 +1366,9 @@ export const makeMessagesRecvSocket = (config) => {
      ws.on('CB:notification', async (node) => {
          await processNode('notification', node, 'handling notification', handleNotification);
      });
@@ -514,7 +556,7 @@ index f2e2e10..9561300 100644
      ws.on('CB:ack,class:message', (node) => {
          handleBadAck(node).catch(error => onUnexpectedError(error, 'handling bad ack'));
      });
-@@ -1267,6 +1383,8 @@ export const makeMessagesRecvSocket = (config) => {
+@@ -1267,6 +1416,8 @@ export const makeMessagesRecvSocket = (config) => {
          rejectCall,
          fetchMessageHistory,
          requestPlaceholderResend,
