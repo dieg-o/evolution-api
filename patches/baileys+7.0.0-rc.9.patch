@@ -803,6 +803,24 @@ index 0000000..e59968b
 +        missingKeyIds: [...missingKeyIds]
 +    };
 +};
+diff --git a/node_modules/baileys/lib/Utils/decode-wa-message.js b/node_modules/baileys/lib/Utils/decode-wa-message.js
+index 794be80..7d83564 100644
+--- a/node_modules/baileys/lib/Utils/decode-wa-message.js
++++ b/node_modules/baileys/lib/Utils/decode-wa-message.js
+@@ -102,6 +102,13 @@ export function decodeMessageNode(stanza, meId, meLid) {
+             chatId = recipient;
+         }
+         else {
++            // conectaia (TD-EVO-PEER-FROMME-001, de Baileys 7.2.x): los mensajes "peer" que el teléfono manda a sus propios
++            // dispositivos (clave de agenda/app-state, historial, respuesta de recuperación) llegan con `from` = nuestra cuenta y SIN
++            // `recipient`. Sin esto quedaban fromMe=false y el filtro anti-suplantación (CVE-2026-48063, backport del 6 dic) los
++            // descartaba en silencio: desde entonces no entró ninguna clave nueva de agenda.
++            if (isMe(from) || isMeLid(from)) {
++                fromMe = true;
++            }
+             chatId = from;
+         }
+         msgType = 'chat';
 diff --git a/node_modules/baileys/lib/Utils/history.js b/node_modules/baileys/lib/Utils/history.js
 index 87222ad..1d01d1f 100644
 --- a/node_modules/baileys/lib/Utils/history.js
@@ -838,7 +856,7 @@ index 87222ad..1d01d1f 100644
          progress: item.progress
      };
 diff --git a/node_modules/baileys/lib/Utils/process-message.js b/node_modules/baileys/lib/Utils/process-message.js
-index 7927483..b076035 100644
+index 7927483..a5a4b71 100644
 --- a/node_modules/baileys/lib/Utils/process-message.js
 +++ b/node_modules/baileys/lib/Utils/process-message.js
 @@ -5,6 +5,7 @@ import { areJidsSameUser, isHostedLidUser, isHostedPnUser, isJidBroadcast, isJid
@@ -858,7 +876,7 @@ index 7927483..b076035 100644
      const meId = creds.me.id;
      const { accountSettings } = creds;
      const chat = { id: jidNormalizedUser(getChatId(message.key)) };
-@@ -146,6 +147,19 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+@@ -146,6 +147,21 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
      }
      const protocolMsg = content?.protocolMessage;
      if (protocolMsg) {
@@ -873,12 +891,14 @@ index 7927483..b076035 100644
 +        ]);
 +        if (protocolMsg.type !== null && protocolMsg.type !== undefined && SELF_ONLY_TYPES.has(protocolMsg.type) && !message.key.fromMe) {
 +            logger?.warn({ msgId: message.key.id, type: protocolMsg.type, from: message.key.participant || message.key.remoteJid }, 'dropping spoofed self-only protocolMessage from non-self origin');
++            // conectaia (TD-EVO-PEER-FROMME-001): dejarlo SIEMPRE en el log (LOG_BAILEYS=error oculta el warn y así pasó inadvertido).
++            appstateLog('self_only_dropped', { type: protocolMsg.type, msgId: message.key.id });
 +            return;
 +        }
          switch (protocolMsg.type) {
              case proto.Message.ProtocolMessage.Type.HISTORY_SYNC_NOTIFICATION:
                  const histNotification = protocolMsg.historySyncNotification;
-@@ -168,6 +182,15 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+@@ -168,6 +184,15 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
                          });
                      }
                      const data = await downloadAndProcessHistorySyncNotification(histNotification, options);
@@ -894,7 +914,7 @@ index 7927483..b076035 100644
                      ev.emit('messaging-history.set', {
                          ...data,
                          isLatest: histNotification.syncType !== proto.HistorySync.HistorySyncType.ON_DEMAND ? isLatest : undefined,
-@@ -179,17 +202,32 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+@@ -179,17 +204,32 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
                  const keys = protocolMsg.appStateSyncKeyShare.keys;
                  if (keys?.length) {
                      let newAppStateSyncKeyId = '';
@@ -928,7 +948,7 @@ index 7927483..b076035 100644
                  }
                  else {
                      logger?.info({ protocolMsg }, 'recv app state sync with 0 keys');
-@@ -219,6 +257,16 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
+@@ -219,6 +259,16 @@ const processMessage = async (message, { shouldProcessHistoryMsg, placeholderRes
                      // TODO: IMPLEMENT HISTORY SYNC ETC (sticker uploads etc.).
                      const { peerDataOperationResult } = response;
                      for (const result of peerDataOperationResult) {
