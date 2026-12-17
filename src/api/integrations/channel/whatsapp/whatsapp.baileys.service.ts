@@ -82,6 +82,7 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
+import { appStateHealthSnapshot, createAppStateMemory, resetAppStateMemory } from '@utils/conectaia-appstate-health';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
@@ -261,6 +262,8 @@ export class BaileysStartupService extends ChannelStartupService {
   private endSession = false;
   // conectaia: filtro del webhook PRESENCE_UPDATE (uno por instancia).
   private readonly conectaiaPresenceFilter = new ConectaiaPresenceFilter();
+  // conectaia (TD-EVO-APPSTATE-HEALTH-001): estado de la agenda que sobrevive a las reconexiones del socket (ver utils).
+  private readonly conectaiaAppStateMemory = createAppStateMemory();
   private logBaileys = this.configService.get<Log>('LOG').BAILEYS;
   private eventProcessingQueue: Promise<void> = Promise.resolve();
 
@@ -442,6 +445,8 @@ export class BaileysStartupService extends ChannelStartupService {
       if (shouldReconnect) {
         await this.connectToWhatsapp(this.phoneNumber);
       } else {
+        // conectaia: sesión terminada (logout/baneo): la próxima vinculación parte sin bloqueos viejos.
+        resetAppStateMemory(this.conectaiaAppStateMemory);
         this.sendDataWebhook(Events.STATUS_INSTANCE, {
           instance: this.instance.name,
           status: 'closed',
@@ -686,6 +691,8 @@ export class BaileysStartupService extends ChannelStartupService {
       cachedGroupMetadata: this.getGroupMetadataCache,
       userDevicesCache: this.userDevicesCache,
       transactionOpts: { maxCommitRetries: 10, delayBetweenTriesMs: 3000 },
+      // conectaia: lo lee el parche de Baileys (chats.js); no es parte del tipo de Baileys.
+      ...({ conectaiaAppStateMemory: this.conectaiaAppStateMemory } as Partial<UserFacingSocketConfig>),
       patchMessageBeforeSending(message) {
         if (
           message.deviceSentMessage?.message?.listMessage?.listType === proto.Message.ListMessage.ListType.PRODUCT_LIST
@@ -3972,6 +3979,13 @@ export class BaileysStartupService extends ChannelStartupService {
    * misma de «Nuevo contacto» en WhatsApp Web) y, con `saveOnPhone` (por defecto), pide al teléfono principal que lo
    * guarde también en su libreta. El contacto no ve nada. Ver utils/conectaia-save-contact.ts.
    */
+  /**
+   * conectaia (TD-EVO-APPSTATE-HEALTH-001) — ¿está frenada la agenda (app-state) de esta instancia? Sólo lee memoria: no toca WhatsApp.
+   */
+  public async appStateHealth() {
+    return appStateHealthSnapshot(this.conectaiaAppStateMemory, this.stateConnection?.state === 'open');
+  }
+
   public async saveContact(data: SaveContactDto) {
     const jid = contactIndexJid(data.number);
     if (!jid) throw new BadRequestException('Invalid phone number');

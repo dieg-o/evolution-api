@@ -44,6 +44,11 @@ export class ChatController {
     return await this.waMonitor.waInstances[instanceName].markChatRead(data);
   }
 
+  /** conectaia (TD-EVO-APPSTATE-HEALTH-001) */
+  public async appStateHealth({ instanceName }: InstanceDto) {
+    return await this.waMonitor.waInstances[instanceName].appStateHealth();
+  }
+
   public async saveContact({ instanceName }: InstanceDto, data: SaveContactDto) {
     return await this.waMonitor.waInstances[instanceName].saveContact(data);
   }

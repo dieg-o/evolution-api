@@ -60,7 +60,25 @@ jobs:
             grep -rq "savedContact" dist && grep -rq "saveOnPrimaryAddressbook" dist || { echo "FALTA saveContact en dist"; exit 1; }
             grep -rq "isWebhookEventSubscribed" dist || { echo "FALTA la suscripción GROUP_UPDATE→GROUPS_UPDATE en dist"; exit 1; }
             grep -rq "ConectaiaUSyncBusinessProtocol" dist || { echo "FALTA el nombre verificado de empresas (usync business) en dist"; exit 1; }
+            grep -q conectaiaAppStateMemory node_modules/baileys/lib/Socket/chats.js && grep -rq "conectaiaAppStateMemory" dist || { echo "FALTA el estado de agenda (appStateHealth, TD-EVO-APPSTATE-HEALTH-001)"; exit 1; }
             echo "parche presente en node_modules/baileys y dist"'
+
+      # conectaia (TD-EVO-APPSTATE-HEALTH-001, plan A): las pruebas del parche corren contra el Baileys DE LA IMAGEN. Si un parche futuro
+      # vuelve a descartar las llaves de agenda que manda el teléfono (como el backport del 6 dic), la imagen no se publica.
+      - name: Pruebas del parche de Baileys contra la imagen
+        run: |
+          set -e
+          mkdir -p ci-bt/src/utils
+          docker create --name evo-bt evo-ci:local >/dev/null
+          docker cp evo-bt:/evolution/node_modules ci-bt/node_modules
+          docker rm evo-bt >/dev/null
+          cp -r test ci-bt/test
+          cp src/utils/conectaia-appstate-health.ts ci-bt/src/utils/
+          cd ci-bt
+          for t in test/baileys-*.test.ts test/conectaia-appstate-health.test.ts; do
+            echo "== $t"
+            BAILEYS_DIR=node_modules/baileys npx -y tsx@4 "$t"
+          done
 
       - name: Arranque real contra Postgres (migraciones + API responde)
         run: |

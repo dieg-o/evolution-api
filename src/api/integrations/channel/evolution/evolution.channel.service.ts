@@ -786,6 +786,9 @@ export class EvolutionStartupService extends ChannelStartupService {
   public async markChatUnread() {
     throw new BadRequestException('Method not available on Evolution Channel');
   }
+  public async appStateHealth() {
+    throw new BadRequestException('Method not available on Evolution Channel');
+  }
   public async saveContact() {
     throw new BadRequestException('Method not available on Evolution Channel');
   }

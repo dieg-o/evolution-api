@@ -43,7 +43,7 @@ index d0a7318..6d0e442 100644
      /**
       * Get LID for PN - Returns device-specific LID based on user mapping
 diff --git a/node_modules/baileys/lib/Socket/chats.js b/node_modules/baileys/lib/Socket/chats.js
-index 8202174..e85d99e 100644
+index 8202174..04621a9 100644
 --- a/node_modules/baileys/lib/Socket/chats.js
 +++ b/node_modules/baileys/lib/Socket/chats.js
 @@ -6,6 +6,8 @@ import { ALL_WA_PATCH_NAMES } from '../Types/index.js';
@@ -55,19 +55,22 @@ index 8202174..e85d99e 100644
  import processMessage from '../Utils/process-message.js';
  import { getBinaryNodeChild, getBinaryNodeChildren, jidDecode, jidNormalizedUser, reduceBinaryNodeToDictionary, S_WHATSAPP_NET } from '../WABinary/index.js';
  import { USyncQuery, USyncUser } from '../WAUSync/index.js';
-@@ -29,6 +31,22 @@ export const makeChatsSocket = (config) => {
+@@ -29,6 +31,25 @@ export const makeChatsSocket = (config) => {
      if (!config.placeholderResendCache) {
          config.placeholderResendCache = placeholderResendCache;
      }
 +    // conectaia (TD-EVO-APPSTATE-KEY-001): colecciones de app-state frenadas por una clave que no tenemos. Como WA Web y Baileys 7.2.x:
 +    // se reintentan cuando llega la clave; además se le pide la clave al teléfono (APP_STATE_SYNC_KEY_REQUEST), cosa que rc.9 nunca hacía.
-+    const conectaiaBlockedCollections = new Set();
++    // conectaia (TD-EVO-APPSTATE-HEALTH-001): Evolution pasa `conectaiaAppStateMemory` (uno por instancia) para que «frenada desde» y el
++    // enfriamiento de la recuperación sobrevivan a las reconexiones del socket y Evolution pueda informarlos (GET /chat/appStateHealth).
++    const conectaiaMemory = config.conectaiaAppStateMemory;
++    const conectaiaBlockedCollections = new Set(conectaiaMemory?.blockedSince?.keys() ?? []);
 +    /** messages-recv.js pone aquí `requestKeys(keyIds)` y `requestRecovery(collection)`: chats.js no tiene relayMessage */
 +    const conectaiaAppStateHooks = { requestKeys: undefined, requestRecovery: undefined };
 +    // conectaia (TD-EVO-APPSTATE-RECOVERY-001): desde cuándo está frenada cada colección. Se borra sólo cuando vuelve a sincronizar
 +    // (resync sin error o recuperación completa), así sobrevive al reintento de key_arrived.
-+    const conectaiaBlockedSince = new Map();
-+    const conectaiaRecoveryRequestedAt = new Map();
++    const conectaiaBlockedSince = conectaiaMemory?.blockedSince ?? new Map();
++    const conectaiaRecoveryRequestedAt = conectaiaMemory?.recoveryRequestedAt ?? new Map();
 +    const conectaiaRecoveryTimers = new Map();
 +    let conectaiaBlockedRetryInterval;
 +    /** si a los 3 min la clave no arregló nada, se pide al teléfono la foto completa de la colección */
@@ -78,7 +81,7 @@ index 8202174..e85d99e 100644
      /** helper function to fetch the given app state sync key */
      const getAppStateSyncKey = async (keyId) => {
          const { [keyId]: key } = await authState.keys.get('app-state-sync-key', [keyId]);
-@@ -346,10 +364,14 @@ export const makeChatsSocket = (config) => {
+@@ -346,10 +367,14 @@ export const makeChatsSocket = (config) => {
          };
      };
      const resyncAppState = ev.createBufferedFunction(async (collections, isInitialSync) => {
@@ -93,7 +96,7 @@ index 8202174..e85d99e 100644
          await authState.keys.transaction(async () => {
              const collectionsToHandle = new Set(collections);
              // in case something goes wrong -- ensure we don't enter a loop that cannot be exited from
-@@ -373,6 +395,7 @@ export const makeChatsSocket = (config) => {
+@@ -373,6 +398,7 @@ export const makeChatsSocket = (config) => {
                      }
                      states[name] = state;
                      logger.info(`resyncing ${name} from v${state.version}`);
@@ -101,7 +104,7 @@ index 8202174..e85d99e 100644
                      nodes.push({
                          tag: 'collection',
                          attrs: {
-@@ -409,6 +432,7 @@ export const makeChatsSocket = (config) => {
+@@ -409,6 +435,7 @@ export const makeChatsSocket = (config) => {
                              states[name] = newState;
                              Object.assign(globalMutationMap, mutationMap);
                              logger.info(`restored state of ${name} from snapshot to v${newState.version} with mutations`);
@@ -109,7 +112,7 @@ index 8202174..e85d99e 100644
                              await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
                          }
                          // only process if there are syncd patches
-@@ -416,24 +440,44 @@ export const makeChatsSocket = (config) => {
+@@ -416,24 +443,44 @@ export const makeChatsSocket = (config) => {
                              const { state: newState, mutationMap } = await decodePatches(name, patches, states[name], getAppStateSyncKey, config.options, initialVersionMap[name], logger, appStateMacVerification.patch);
                              await authState.keys.set({ 'app-state-sync-version': { [name]: newState } });
                              logger.info(`synced ${name} to v${newState.version}`);
@@ -154,7 +157,7 @@ index 8202174..e85d99e 100644
                          await authState.keys.set({ 'app-state-sync-version': { [name]: null } });
                          // increment number of retries
                          attemptsMap[name] = (attemptsMap[name] || 0) + 1;
-@@ -445,11 +489,109 @@ export const makeChatsSocket = (config) => {
+@@ -445,11 +492,109 @@ export const makeChatsSocket = (config) => {
                  }
              }
          }, authState?.creds?.me?.id || 'resync-app-state');
@@ -264,7 +267,7 @@ index 8202174..e85d99e 100644
      /**
       * fetch the profile picture of a user/group
       * type = "preview" for a low res picture
-@@ -848,7 +990,8 @@ export const makeChatsSocket = (config) => {
+@@ -848,7 +993,8 @@ export const makeChatsSocket = (config) => {
                  keyStore: authState.keys,
                  logger,
                  options: config.options,
@@ -274,7 +277,7 @@ index 8202174..e85d99e 100644
              })
          ]);
          // If the app state key arrives and we are waiting to sync, trigger the sync now.
-@@ -881,6 +1024,41 @@ export const makeChatsSocket = (config) => {
+@@ -881,6 +1027,41 @@ export const makeChatsSocket = (config) => {
                  break;
          }
      });
@@ -316,7 +319,7 @@ index 8202174..e85d99e 100644
      ev.on('connection.update', ({ connection, receivedPendingNotifications }) => {
          if (connection === 'open') {
              if (fireInitQueries) {
-@@ -918,6 +1096,7 @@ export const makeChatsSocket = (config) => {
+@@ -918,6 +1099,7 @@ export const makeChatsSocket = (config) => {
      });
      return {
          ...sock,

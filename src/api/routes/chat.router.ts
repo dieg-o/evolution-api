@@ -286,6 +286,17 @@ export class ChatRouter extends RouterBroker {
 
         return res.status(HttpStatus.OK).json(response);
       })
+      // conectaia (TD-EVO-APPSTATE-HEALTH-001): ¿agenda (app-state) frenada? Sólo lectura, sin nombres ni números.
+      .get(this.routerPath('appStateHealth'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<InstanceDto>({
+          request: req,
+          schema: null,
+          ClassRef: InstanceDto,
+          execute: (instance) => chatController.appStateHealth(instance),
+        });
+
+        return res.status(HttpStatus.OK).json(response);
+      })
       .get(this.routerPath('fetchPrivacySettings'), ...guards, async (req, res) => {
         const response = await this.dataValidate<InstanceDto>({
           request: req,
