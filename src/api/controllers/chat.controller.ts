@@ -49,6 +49,11 @@ export class ChatController {
     return await this.waMonitor.waInstances[instanceName].appStateHealth();
   }
 
+  /** conectaia (TD-EVO-CHAT-LIST-001) */
+  public async findChatList({ instanceName }: InstanceDto, opts: { onlyEmpty?: boolean }) {
+    return await this.waMonitor.waInstances[instanceName].findChatList(opts);
+  }
+
   public async saveContact({ instanceName }: InstanceDto, data: SaveContactDto) {
     return await this.waMonitor.waInstances[instanceName].saveContact(data);
   }

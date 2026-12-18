@@ -21,6 +21,7 @@ import { InstanceDto } from '@api/dto/instance.dto';
 import { Query } from '@api/repository/repository.service';
 import { chatController } from '@api/server.module';
 import { Contact, Message, MessageUpdate } from '@prisma/client';
+import { isTrueParam } from '@utils/conectaia-chat-list';
 import {
   archiveChatSchema,
   blockUserSchema,
@@ -212,6 +213,14 @@ export class ChatRouter extends RouterBroker {
           ClassRef: Query<Contact>,
           execute: (instance, data) => chatController.fetchChats(instance, data),
         });
+
+        return res.status(HttpStatus.OK).json(response);
+      })
+      // conectaia (TD-EVO-CHAT-LIST-001): chats conocidos aunque no tengan mensajes guardados. ?onlyEmpty=true
+      .get(this.routerPath('findChatList'), ...guards, async (req, res) => {
+        const instance = req.params as unknown as InstanceDto;
+        const { onlyEmpty } = req.query as unknown as { onlyEmpty?: string };
+        const response = await chatController.findChatList(instance, { onlyEmpty: isTrueParam(onlyEmpty) });
 
         return res.status(HttpStatus.OK).json(response);
       })

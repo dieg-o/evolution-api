@@ -13,6 +13,7 @@ import { Auth, Chatwoot, ConfigService, HttpServer, Proxy } from '@config/env.co
 import { Logger } from '@config/logger.config';
 import { NotFoundException } from '@exceptions';
 import { Contact, Message, Prisma } from '@prisma/client';
+import { ChatListRow, mapChatListRows } from '@utils/conectaia-chat-list';
 import { createJid } from '@utils/createJid';
 import { WASocket } from 'baileys';
 import { isArray } from 'class-validator';
@@ -714,6 +715,26 @@ export class ChannelStartupService {
         remoteJid: remoteJid,
       },
     });
+  }
+
+  /** conectaia (TD-EVO-CHAT-LIST-001): chats de la tabla Chat, con o sin mensajes guardados. */
+  public async findChatList(opts: { onlyEmpty?: boolean } = {}) {
+    const rows = await this.prismaRepository.$queryRaw<ChatListRow[]>`
+      SELECT c."remoteJid",
+             ct."pushName",
+             c."createdAt",
+             c."updatedAt",
+             c."unreadMessages",
+             (m.jid IS NOT NULL) AS "hasMessages"
+      FROM "Chat" c
+      LEFT JOIN "Contact" ct ON ct."remoteJid" = c."remoteJid" AND ct."instanceId" = c."instanceId"
+      LEFT JOIN (
+        SELECT DISTINCT "key"->>'remoteJid' AS jid FROM "Message" WHERE "instanceId" = ${this.instanceId}
+      ) m ON m.jid = c."remoteJid"
+      WHERE c."instanceId" = ${this.instanceId}
+      ORDER BY c."updatedAt" DESC NULLS LAST
+    `;
+    return mapChatListRows(rows, opts);
   }
 
   public async fetchChats(query: any) {
