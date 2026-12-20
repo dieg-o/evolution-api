@@ -85,6 +85,7 @@ import { Instance, Message } from '@prisma/client';
 import { appStateHealthSnapshot, createAppStateMemory, resetAppStateMemory } from '@utils/conectaia-appstate-health';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
+import { groupReadReceiptEntries } from '@utils/conectaia-group-receipts';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
@@ -2087,6 +2088,18 @@ export class BaileysStartupService extends ChannelStartupService {
                   this.updateMessagesReadedByTimestamp(remoteJid, remotesJidMap[remoteJid]),
                 ),
               );
+
+              // conectaia (TD-INBOX-PHONE-READ-003): en grupos Baileys manda la lectura SÓLO por aquí; se reenvía a
+              // ConectaIA por MESSAGES_UPDATE para que lo leído en el teléfono quede leído allá. Ver
+              // utils/conectaia-group-receipts.ts. Nunca rompe el procesamiento del lote.
+              try {
+                const groupReads = groupReadReceiptEntries(payload, this.instanceId);
+                if (groupReads.length > 0) {
+                  this.sendDataWebhook(Events.MESSAGES_UPDATE, groupReads);
+                }
+              } catch (error) {
+                this.logger.warn(`conectaia group receipts: ${error?.message ?? error}`);
+              }
             }
 
             if (events['presence.update']) {

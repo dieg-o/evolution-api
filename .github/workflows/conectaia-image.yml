@@ -61,6 +61,7 @@ jobs:
             grep -rq "findChatList" dist && grep -rq "mapChatListRows" dist || { echo "FALTA findChatList (chats sin mensajes) en dist"; exit 1; }
             grep -rq "isWebhookEventSubscribed" dist || { echo "FALTA la suscripción GROUP_UPDATE→GROUPS_UPDATE en dist"; exit 1; }
             grep -rq "ConectaiaUSyncBusinessProtocol" dist || { echo "FALTA el nombre verificado de empresas (usync business) en dist"; exit 1; }
+            grep -rq "groupReadReceiptEntries" dist || { echo "FALTA el reenvío de lecturas de grupos (TD-INBOX-PHONE-READ-003) en dist"; exit 1; }
             grep -q conectaiaAppStateMemory node_modules/baileys/lib/Socket/chats.js && grep -rq "conectaiaAppStateMemory" dist || { echo "FALTA el estado de agenda (appStateHealth, TD-EVO-APPSTATE-HEALTH-001)"; exit 1; }
             echo "parche presente en node_modules/baileys y dist"'
 
@@ -80,7 +81,7 @@ jobs:
             echo "== $t"
             BAILEYS_DIR=node_modules/baileys npx -y tsx@4 "$t"
           done
-          cd .. && echo "== test/conectaia-chat-list.test.ts" && npx -y tsx@4 test/conectaia-chat-list.test.ts
+          cd .. && echo "== test/conectaia-chat-list.test.ts" && npx -y tsx@4 test/conectaia-chat-list.test.ts && echo "== test/conectaia-group-receipts.test.ts" && npx -y tsx@4 test/conectaia-group-receipts.test.ts
 
       - name: Arranque real contra Postgres (migraciones + API responde)
         run: |
