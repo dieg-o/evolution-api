@@ -306,6 +306,17 @@ export class ChatRouter extends RouterBroker {
 
         return res.status(HttpStatus.OK).json(response);
       })
+      // conectaia (TD-INBOX-ARCHIVE-SYNC-001): chats ya archivados en el teléfono → webhook CHATS_UPDATE. Responde sólo conteos.
+      .post(this.routerPath('importArchivedChats'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<InstanceDto>({
+          request: req,
+          schema: null,
+          ClassRef: InstanceDto,
+          execute: (instance) => chatController.importArchivedChats(instance),
+        });
+
+        return res.status(HttpStatus.OK).json(response);
+      })
       .get(this.routerPath('fetchPrivacySettings'), ...guards, async (req, res) => {
         const response = await this.dataValidate<InstanceDto>({
           request: req,

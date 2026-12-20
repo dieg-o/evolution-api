@@ -9,3 +9,7 @@ Base: tag `2.3.7` de EvolutionAPI/evolution-api (Apache-2.0, ver LICENSE). Cambi
 3. `Dockerfile`: copia `patches/` antes de `npm ci`. Se quitaron los workflows de upstream (publican a Docker Hub); `conectaia-image.yml` construye, prueba y publica en GHCR.
 
 Rollback: volver a `evoapicloud/evolution-api:v2.3.7` (ver instrucciones en el repo conectaia).
+
+## Archivados del teléfono (TD-INBOX-ARCHIVE-SYNC-001)
+- `CHATS_UPDATE` también lleva `{ remoteJid, instanceId, archived }` cuando se archiva o desarchiva en otro dispositivo (app-state `archiveChatAction`). El desarchivado automático por mensaje nuevo no se reenvía.
+- `POST /chat/importArchivedChats/{instance}`: lee la foto de `regular_low` del servidor de WhatsApp (sólo lectura: no guarda versión ni emite eventos de Baileys) y manda los estados por `CHATS_UPDATE` con `source: 'import'`. Responde sólo conteos.

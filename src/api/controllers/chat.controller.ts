@@ -49,6 +49,11 @@ export class ChatController {
     return await this.waMonitor.waInstances[instanceName].appStateHealth();
   }
 
+  /** conectaia (TD-INBOX-ARCHIVE-SYNC-001) */
+  public async importArchivedChats({ instanceName }: InstanceDto) {
+    return await this.waMonitor.waInstances[instanceName].importArchivedChats();
+  }
+
   /** conectaia (TD-EVO-CHAT-LIST-001) */
   public async findChatList({ instanceName }: InstanceDto, opts: { onlyEmpty?: boolean }) {
     return await this.waMonitor.waInstances[instanceName].findChatList(opts);

@@ -84,10 +84,15 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { appStateHealthSnapshot, createAppStateMemory, resetAppStateMemory } from '@utils/conectaia-appstate-health';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
+import {
+  archiveImportEntries,
+  chatArchiveStateEntries,
+  importArchivedChatStates,
+} from '@utils/conectaia-chat-archive-state';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { groupReadReceiptEntries } from '@utils/conectaia-group-receipts';
-import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
+import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
 import { createJid } from '@utils/createJid';
@@ -109,11 +114,14 @@ import makeWASocket, {
   Chat,
   ConnectionState,
   Contact,
+  decodePatches,
+  decodeSyncdSnapshot,
   decryptPollVote,
   delay,
   DisconnectReason,
   downloadContentFromMessage,
   downloadMediaMessage,
+  extractSyncdPatches,
   generateWAMessageFromContent,
   getAggregateVotesInPollMessage,
   GetCatalogOptions,
@@ -803,9 +811,12 @@ export class BaileysStartupService extends ChannelStartupService {
     ) => {
       // conectaia: el webhook CHATS_UPDATE lleva sólo el estado de lectura sincronizado desde otro dispositivo
       // (unreadCount 0 = leído, -1 = marcado como no leído). Ver utils/conectaia-chat-read-state.ts.
+      // conectaia (TD-INBOX-ARCHIVE-SYNC-001): y también archivar/desarchivar hecho en el teléfono
+      // (utils/conectaia-chat-archive-state.ts). Mismo webhook, entradas aparte: { remoteJid, instanceId, archived }.
       const readStates = chatReadStateEntries(chats, this.instanceId);
-      if (readStates.length > 0) {
-        this.sendDataWebhook(Events.CHATS_UPDATE, readStates);
+      const archiveStates = chatArchiveStateEntries(chats, this.instanceId);
+      if (readStates.length > 0 || archiveStates.length > 0) {
+        this.sendDataWebhook(Events.CHATS_UPDATE, [...readStates, ...archiveStates]);
       }
 
       for (const chat of chats) {
@@ -897,7 +908,10 @@ export class BaileysStartupService extends ChannelStartupService {
       const sample =
         contacts.length <= 20
           ? contacts.map((c) => {
-              const d = String(c?.id ?? '').split('@')[0].split(':')[0].replace(/\D/g, '');
+              const d = String(c?.id ?? '')
+                .split('@')[0]
+                .split(':')[0]
+                .replace(/\D/g, '');
               return d ? `…${d.slice(-4)}` : null;
             })
           : undefined;
@@ -3997,6 +4011,88 @@ export class BaileysStartupService extends ChannelStartupService {
    */
   public async appStateHealth() {
     return appStateHealthSnapshot(this.conectaiaAppStateMemory, this.stateConnection?.state === 'open');
+  }
+
+  // conectaia (TD-INBOX-ARCHIVE-SYNC-001): una importación a la vez por instancia y no más de una por minuto.
+  private conectaiaArchiveImportRunning = false;
+  private conectaiaArchiveImportLastAt = 0;
+
+  /**
+   * conectaia (TD-INBOX-ARCHIVE-SYNC-001) — chats que ya estaban archivados en el teléfono → webhook CHATS_UPDATE
+   * (`source: 'import'`). Lee la foto de `regular_low` del servidor de WhatsApp sin tocar el app-state guardado ni emitir
+   * eventos de Baileys (ver utils/conectaia-chat-archive-state.ts). Devuelve sólo conteos: nunca números.
+   */
+  public async importArchivedChats() {
+    if (this.stateConnection?.state !== 'open' || !this.client) {
+      throw new BadRequestException('WhatsApp is not connected');
+    }
+    if (this.conectaiaArchiveImportRunning || Date.now() - this.conectaiaArchiveImportLastAt < 60_000) {
+      throw new BadRequestException('Archived chats import already ran in the last minute');
+    }
+    this.conectaiaArchiveImportRunning = true;
+    this.conectaiaArchiveImportLastAt = Date.now();
+    try {
+      const sock = this.client;
+      const getKey = async (keyId: string) => {
+        const { [keyId]: key } = await sock.authState.keys.get('app-state-sync-key', [keyId]);
+        return key;
+      };
+      const result = await importArchivedChatStates({
+        queryCollection: (version, snapshot) =>
+          sock.query({
+            tag: 'iq',
+            attrs: { to: 's.whatsapp.net', xmlns: 'w:sync:app:state', type: 'set' },
+            content: [
+              {
+                tag: 'sync',
+                attrs: {},
+                content: [
+                  {
+                    tag: 'collection',
+                    attrs: { name: 'regular_low', version: String(version), return_snapshot: String(snapshot) },
+                  },
+                ],
+              },
+            ],
+          }),
+        extract: (res) => extractSyncdPatches(res as never, {}) as never,
+        decodeSnapshot: (snapshot) =>
+          decodeSyncdSnapshot('regular_low', snapshot as never, getKey, undefined, false) as never,
+        decodePatches: (patches, state) =>
+          decodePatches(
+            'regular_low',
+            patches as never,
+            state as never,
+            getKey,
+            {},
+            undefined,
+            undefined,
+            false,
+          ) as never,
+      });
+      const entries = archiveImportEntries(result, this.instanceId);
+      for (let i = 0; i < entries.length; i += 100) {
+        this.sendDataWebhook(Events.CHATS_UPDATE, entries.slice(i, i + 100));
+      }
+      const unarchiveChats = !!sock.authState.creds.accountSettings?.unarchiveChats;
+      this.logger.info(
+        `conectaia: archived import archived=${result.archived.length} unarchived=${result.unarchived.length} v=${result.version} patches=${result.patchesApplied} unarchiveChats=${unarchiveChats}`,
+      );
+      return {
+        archived: result.archived.length,
+        unarchived: result.unarchived.length,
+        version: result.version,
+        patchesApplied: result.patchesApplied,
+        unarchiveChats,
+      };
+    } catch (error) {
+      if (error instanceof BadRequestException) throw error;
+      throw new InternalServerErrorException({
+        message: ['conectaia archived import failed', String(error?.message ?? error)],
+      });
+    } finally {
+      this.conectaiaArchiveImportRunning = false;
+    }
   }
 
   public async saveContact(data: SaveContactDto) {
