@@ -90,6 +90,7 @@ import {
   importArchivedChatStates,
 } from '@utils/conectaia-chat-archive-state';
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
+import { shouldForwardEarlyReceipt } from '@utils/conectaia-early-receipt';
 import { groupReadReceiptEntries } from '@utils/conectaia-group-receipts';
 import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
@@ -1809,6 +1810,13 @@ export class BaileysStartupService extends ChannelStartupService {
             findMessage = messages[0] || null;
 
             if (!findMessage?.id) {
+              // conectaia (TD-EVO-EARLY-RECEIPT-001): el recibo pudo llegar antes de guardar el mensaje recién enviado.
+              // Se reenvía igual (sin messageId ni escritura en la base): ConectaIA lo aplica al crear su mensaje.
+              if (shouldForwardEarlyReceipt(key, status[update.status])) {
+                this.logger.info(`conectaia early receipt forwarded: ${key.id} ${status[update.status]}`);
+                this.sendDataWebhook(Events.MESSAGES_UPDATE, message);
+                continue;
+              }
               this.logger.warn(`Original message not found for update. Skipping. Key: ${JSON.stringify(key)}`);
               continue;
             }
