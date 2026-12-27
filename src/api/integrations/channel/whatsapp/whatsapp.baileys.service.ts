@@ -93,6 +93,7 @@ import {
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { shouldForwardEarlyReceipt } from '@utils/conectaia-early-receipt';
 import { groupReadReceiptEntries } from '@utils/conectaia-group-receipts';
+import { withRevokedHistoryContent } from '@utils/conectaia-history-revoke';
 import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
@@ -1181,7 +1182,9 @@ export class BaileysStartupService extends ChannelStartupService {
           chatwootImport.setRepositoryMessagesCache(instance, messagesRepository);
         }
 
-        for (const m of messages) {
+        for (const historyMessage of messages) {
+          // conectaia (TD-EVO-HISTORY-REVOKE-001): un eliminado viene sin contenido; se guarda el aviso en vez de perderlo.
+          const m = withRevokedHistoryContent(historyMessage);
           if (!m.message || !m.key || !m.messageTimestamp) {
             continue;
           }
