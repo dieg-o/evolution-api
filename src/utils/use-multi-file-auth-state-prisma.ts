@@ -3,6 +3,7 @@ import { CacheService } from '@api/services/cache.service';
 import { CacheConf, configService } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { INSTANCE_DIR } from '@config/path.config';
+import { startCleanSession } from '@utils/conectaia-appstate-relink';
 import { AuthenticationState, BufferJSON, initAuthCreds, WAProto as proto } from 'baileys';
 import fs from 'fs/promises';
 import path from 'path';
@@ -169,6 +170,13 @@ export default async function useMultiFileAuthStatePrisma(
   let creds = await readData('creds');
   if (!creds) {
     creds = initAuthCreds();
+    // conectaia (TD-EVO-APPSTATE-RELINK-001): vinculación nueva ⇒ no heredar en Redis las claves de la sesión anterior.
+    if (configService.get<CacheConf>('CACHE').REDIS.ENABLED) {
+      const cleaned = await startCleanSession(cache, sessionId, () =>
+        prismaRepository.session.findUnique({ where: { sessionId } }),
+      );
+      logger.info({ action: 'conectaia.session.clean', cleaned });
+    }
     await writeData(creds, 'creds');
   }
 

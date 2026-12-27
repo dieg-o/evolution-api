@@ -83,6 +83,7 @@ import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { appStateHealthSnapshot, createAppStateMemory, resetAppStateMemory } from '@utils/conectaia-appstate-health';
+import { repairInheritedAppState } from '@utils/conectaia-appstate-relink';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import {
   archiveImportEntries,
@@ -540,11 +541,45 @@ export class BaileysStartupService extends ChannelStartupService {
         profilePictureUrl: this.instance.profilePictureUrl,
         ...this.stateConnection,
       });
+      this.scheduleAppStateRepair();
     }
 
     if (connection === 'connecting') {
       this.sendDataWebhook(Events.CONNECTION_UPDATE, { instance: this.instance.name, ...this.stateConnection });
     }
+  }
+
+  private conectaiaRepairTimer: NodeJS.Timeout | null = null;
+
+  /**
+   * conectaia (TD-EVO-APPSTATE-RELINK-001) — sesión vinculada antes del arreglo: relee una vez la agenda y los archivados. Espera 30 s para no
+   * cruzarse con la sincronización inicial. Ver utils/conectaia-appstate-relink.ts.
+   */
+  private scheduleAppStateRepair() {
+    const cacheConf = this.configService.get<CacheConf>('CACHE');
+    const keysInRedisHash =
+      !this.configService.get<ProviderSession>('PROVIDER')?.ENABLED &&
+      cacheConf?.REDIS?.ENABLED &&
+      !cacheConf.REDIS.SAVE_INSTANCES &&
+      this.configService.get<Database>('DATABASE').SAVE_DATA.INSTANCE;
+    if (!keysInRedisHash) return;
+
+    if (this.conectaiaRepairTimer) clearTimeout(this.conectaiaRepairTimer);
+    this.conectaiaRepairTimer = setTimeout(async () => {
+      const sock = this.client;
+      if (!sock || this.stateConnection?.state !== 'open') return;
+      try {
+        const repaired = await repairInheritedAppState({
+          cache: this.cache,
+          sessionId: this.instance.id,
+          setKeys: (data) => sock.authState.keys.set(data),
+          resync: (collections, isInitialSync) => sock.resyncAppState(collections as any, isInitialSync),
+        });
+        if (repaired) this.logger.info('conectaia app-state repair done');
+      } catch (error) {
+        this.logger.error(['conectaia app-state repair failed', (error as Error)?.message]);
+      }
+    }, 30_000);
   }
 
   private async getMessage(key: proto.IMessageKey, full = false) {
