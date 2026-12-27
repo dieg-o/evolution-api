@@ -866,6 +866,21 @@ index 794be80..7d83564 100644
              chatId = from;
          }
          msgType = 'chat';
+@@ -230,7 +237,13 @@ export const decryptMessageNode = (stanza, meId, meLid, repository, logger) => {
+                                 throw new Error(`Unknown e2e type: ${e2eType}`);
+                         }
+                         let msg = proto.Message.decode(e2eType !== 'plaintext' ? unpadRandomMax16(msgBuffer) : msgBuffer);
+-                        msg = msg.deviceSentMessage?.message || msg;
++                        // conectaia (TD-EVO-SECRET-EDIT-001): lo que mandamos desde el teléfono viene envuelto y su `messageSecret` queda
++                        // en el sobre. Al abrirlo se perdía y después no se podía abrir la edición de ese mensaje.
++                        const sent = msg.deviceSentMessage?.message;
++                        if (sent && !sent.messageContextInfo && msg.messageContextInfo) {
++                            sent.messageContextInfo = msg.messageContextInfo;
++                        }
++                        msg = sent || msg;
+                         if (msg.senderKeyDistributionMessage) {
+                             //eslint-disable-next-line max-depth
+                             try {
 diff --git a/node_modules/baileys/lib/Utils/history.js b/node_modules/baileys/lib/Utils/history.js
 index 87222ad..1d01d1f 100644
 --- a/node_modules/baileys/lib/Utils/history.js

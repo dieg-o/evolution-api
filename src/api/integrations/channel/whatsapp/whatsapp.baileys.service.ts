@@ -93,10 +93,12 @@ import {
 import { chatReadStateEntries } from '@utils/conectaia-chat-read-state';
 import { shouldForwardEarlyReceipt } from '@utils/conectaia-early-receipt';
 import { groupReadReceiptEntries } from '@utils/conectaia-group-receipts';
-import { withRevokedHistoryContent } from '@utils/conectaia-history-revoke';
+import { isHistoryRevoke, withRevokedHistoryContent } from '@utils/conectaia-history-revoke';
+import { historyUnreadEntries } from '@utils/conectaia-history-unread';
 import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
+import { editorJids, keepMessageSecret, openSecretEdit, secretEditOf } from '@utils/conectaia-secret-edit';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
@@ -874,6 +876,62 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  /**
+   * conectaia (TD-EVO-SECRET-EDIT-001) — si `received` es una edición cifrada y se puede abrir, le deja el contenido
+   * de una edición normal (`protocolMessage`) y avisa el cambio por MESSAGES_UPDATE con la misma forma que emite
+   * Baileys para las que llegan sin cifrar.
+   */
+  private async openConectaiaSecretEdit(received: WAMessage): Promise<void> {
+    const edit = secretEditOf(received?.message);
+    if (!edit) return;
+    try {
+      const original = (await this.getMessage({ id: edit.targetId }, true)) as any;
+      const me = this.client?.user;
+      const opened = openSecretEdit(
+        edit,
+        original?.message?.messageContextInfo?.messageSecret,
+        editorJids(received.key as any, { id: me?.id, lid: me?.lid }),
+      );
+      const inner = opened ? proto.Message.decode(opened)?.protocolMessage : null;
+      // El original tiene que ser del mismo lado: nadie edita un mensaje ajeno.
+      if (!inner?.editedMessage || !!original?.key?.fromMe !== !!received.key.fromMe) {
+        this.logger.warn(`conectaia: secret edit not opened original=${!!original?.id} opened=${!!opened}`);
+        return;
+      }
+      received.message = { protocolMessage: { ...inner, key: { ...original.key } } } as proto.IMessage;
+      this.sendDataWebhook(Events.MESSAGES_UPDATE, {
+        keyId: edit.targetId,
+        remoteJid: received.key.remoteJid,
+        fromMe: !!received.key.fromMe,
+        participant: received.key.participant,
+        status: 'SERVER_ACK',
+        instanceId: this.instanceId,
+        messageId: original.id,
+        message: { editedMessage: { message: this.deserializeMessageBuffers({ ...inner.editedMessage }) } },
+      });
+      this.logger.info('conectaia: secret edit applied');
+    } catch (error) {
+      this.logger.warn(`conectaia: secret edit failed ${error?.message ?? error}`);
+    }
+  }
+
+  /**
+   * conectaia (TD-EVO-HISTORY-REVOKE-001) — mensajes que ya teníamos y el historial trae eliminados: mismo aviso que
+   * un eliminado en vivo.
+   */
+  private async applyRevokedWhileOffline(revoked: WAMessage[]): Promise<void> {
+    for (const m of revoked) {
+      const known = (await this.getMessage(m.key, true)) as any;
+      // Ya guardado como eliminado: se avisó en su momento.
+      if (!known?.id || known.message?.protocolMessage) continue;
+      this.sendDataWebhook(Events.MESSAGES_DELETE, { ...m.key, status: 'DELETED' });
+      await this.prismaRepository.message.update({
+        where: { id: known.id },
+        data: { message: m.message as any, messageType: 'protocolMessage' },
+      });
+    }
+  }
+
   // ── conectaia: pares lid<->teléfono hacia el webhook ───────────────────────────────────────────
   private lidFields(c?: Partial<Contact>): { lid?: string; phoneNumber?: string } {
     const out: { lid?: string; phoneNumber?: string } = {};
@@ -1158,11 +1216,18 @@ export class BaileysStartupService extends ChannelStartupService {
 
         this.sendDataWebhook(Events.CHATS_SET, chatsRaw);
 
+        // conectaia (TD-EVO-HISTORY-UNREAD-001): los chats que el teléfono ya tenía sin leer.
+        const unreadEntries = historyUnreadEntries(chats, this.instanceId);
+        for (let i = 0; i < unreadEntries.length; i += 100) {
+          this.sendDataWebhook(Events.CHATS_UPDATE, unreadEntries.slice(i, i + 100));
+        }
+
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
           await this.prismaRepository.chat.createMany({ data: chatsRaw, skipDuplicates: true });
         }
 
         const messagesRaw: any[] = [];
+        const revokedKnown: WAMessage[] = [];
 
         const messagesRepository: Set<string> = new Set(
           chatwootImport.getRepositoryMessagesCache(instance) ??
@@ -1200,6 +1265,8 @@ export class BaileysStartupService extends ChannelStartupService {
           }
 
           if (messagesRepository?.has(m.key.id)) {
+            // conectaia (TD-EVO-HISTORY-REVOKE-001): ya lo teníamos y se eliminó mientras la sesión estaba caída.
+            if (isHistoryRevoke(m)) revokedKnown.push(m);
             continue;
           }
 
@@ -1222,6 +1289,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
         if (this.configService.get<Database>('DATABASE').SAVE_DATA.HISTORIC) {
           await this.prismaRepository.message.createMany({ data: messagesRaw, skipDuplicates: true });
+          await this.applyRevokedWhileOffline(revokedKnown);
         }
 
         if (
@@ -1321,6 +1389,10 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
+          // conectaia (TD-EVO-SECRET-EDIT-001): la edición llega cifrada; abierta, sigue el mismo camino que una
+          // edición normal.
+          await this.openConectaiaSecretEdit(received);
+
           const editedMessage =
             received?.message?.protocolMessage || received?.message?.editedMessage?.message?.protocolMessage;
 
@@ -1347,7 +1419,7 @@ export class BaileysStartupService extends ChannelStartupService {
               await this.prismaRepository.message.update({
                 where: { id: (oldMessage as any).id },
                 data: {
-                  message: editedMessage.editedMessage as any,
+                  message: keepMessageSecret(editedMessage.editedMessage, (oldMessage as any).message) as any,
                   messageTimestamp: editedMessageTimestamp,
                   status: 'EDITED',
                 },
