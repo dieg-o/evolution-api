@@ -33,6 +33,11 @@ assert.deepEqual(
   [{ remoteJid: '56911112222@s.whatsapp.net', fromMe: false, id: 'C1' }],
 );
 
+// Chat individual sin teléfono conocido (@lid): también se manda.
+assert.deepEqual(readReceiptKeys([{ remoteJid: '111@lid', fromMe: false, id: 'E1' }]), [
+  { remoteJid: '111@lid', fromMe: false, id: 'E1' },
+]);
+
 // Estados y canales siguen fuera.
 assert.deepEqual(
   readReceiptKeys([
