@@ -19,3 +19,4 @@ Rollback: volver a `evoapicloud/evolution-api:v2.3.7` (ver instrucciones en el r
 
 ## «Leído» de grupos hacia WhatsApp (TD-INBOX-GROUP-READ-OUT-001)
 - `POST /chat/markMessageAsRead`: en grupos se conserva `participant` (el autor) de cada key. Antes se descartaba y WhatsApp no marcaba el grupo como leído, aunque la ruta respondía éxito.
+- Los chats individuales identificados sólo por `@lid` también se marcan leídos; antes se descartaban en silencio.

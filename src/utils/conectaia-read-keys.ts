@@ -7,7 +7,8 @@
  * e id: el autor que manda ConectaIA se perdía y el grupo seguía «sin leer» en el teléfono y en WhatsApp Web, aunque la
  * llamada respondía éxito.
  *
- * El filtro por tipo de chat es el de siempre: grupos y chats con teléfono.
+ * Pasan grupos, chats con teléfono y chats que WhatsApp identifica sólo por `@lid`. Estos últimos se descartaban en
+ * silencio (y la llamada respondía éxito), así que tampoco quedaban leídos en el teléfono.
  */
 export interface ReadKey {
   id: string;
@@ -17,12 +18,13 @@ export interface ReadKey {
 }
 
 const isGroup = (jid: unknown): boolean => typeof jid === 'string' && jid.endsWith('@g.us');
-const isPhone = (jid: unknown): boolean => typeof jid === 'string' && jid.endsWith('@s.whatsapp.net');
+const isDirect = (jid: unknown): boolean =>
+  typeof jid === 'string' && (jid.endsWith('@s.whatsapp.net') || jid.endsWith('@lid'));
 
 export function readReceiptKeys(messages: ReadonlyArray<ReadKey>): ReadKey[] {
   const keys: ReadKey[] = [];
   for (const { id, fromMe, remoteJid, participant } of messages) {
-    if (!isGroup(remoteJid) && !isPhone(remoteJid)) continue;
+    if (!isGroup(remoteJid) && !isDirect(remoteJid)) continue;
     const key: ReadKey = { remoteJid, fromMe, id };
     if (isGroup(remoteJid) && typeof participant === 'string' && participant) key.participant = participant;
     keys.push(key);
