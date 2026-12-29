@@ -97,6 +97,7 @@ import { isHistoryRevoke, withRevokedHistoryContent } from '@utils/conectaia-his
 import { historyUnreadEntries } from '@utils/conectaia-history-unread';
 import { conectaiaNoticeOf, withConectaiaNotice } from '@utils/conectaia-notice';
 import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
+import { readReceiptKeys } from '@utils/conectaia-read-keys';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
 import { editorJids, keepMessageSecret, openSecretEdit, secretEditOf } from '@utils/conectaia-secret-edit';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
@@ -3993,13 +3994,8 @@ export class BaileysStartupService extends ChannelStartupService {
 
   public async markMessageAsRead(data: ReadMessageDto) {
     try {
-      const keys: proto.IMessageKey[] = [];
-      data.readMessages.forEach((read) => {
-        if (isJidGroup(read.remoteJid) || isPnUser(read.remoteJid)) {
-          keys.push({ remoteJid: read.remoteJid, fromMe: read.fromMe, id: read.id });
-        }
-      });
-      await this.client.readMessages(keys);
+      // conectaia (TD-INBOX-GROUP-READ-OUT-001): en grupos la key lleva al autor. Ver utils/conectaia-read-keys.ts.
+      await this.client.readMessages(readReceiptKeys(data.readMessages));
       return { message: 'Read messages', read: 'success' };
     } catch (error) {
       throw new InternalServerErrorException('Read messages fail', error.toString());

@@ -16,3 +16,6 @@ Rollback: volver a `evoapicloud/evolution-api:v2.3.7` (ver instrucciones en el r
 
 ## Recibos que llegan antes de guardar el mensaje (TD-EVO-EARLY-RECEIPT-001)
 - `messages.update`: si el mensaje propio (chat directo) aún no está en la base, «entregado»/«leído» se reenvía igual por `MESSAGES_UPDATE` en vez de descartarse. ConectaIA lo guarda y lo aplica al crear su mensaje.
+
+## «Leído» de grupos hacia WhatsApp (TD-INBOX-GROUP-READ-OUT-001)
+- `POST /chat/markMessageAsRead`: en grupos se conserva `participant` (el autor) de cada key. Antes se descartaba y WhatsApp no marcaba el grupo como leído, aunque la ruta respondía éxito.
