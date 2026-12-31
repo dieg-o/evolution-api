@@ -20,3 +20,7 @@ Rollback: volver a `evoapicloud/evolution-api:v2.3.7` (ver instrucciones en el r
 ## «Leído» de grupos hacia WhatsApp (TD-INBOX-GROUP-READ-OUT-001)
 - `POST /chat/markMessageAsRead`: en grupos se conserva `participant` (el autor) de cada key. Antes se descartaba y WhatsApp no marcaba el grupo como leído, aunque la ruta respondía éxito.
 - Los chats individuales identificados sólo por `@lid` también se marcan leídos; antes se descartaban en silencio.
+
+## Llamadas hechas desde el teléfono (TD-EVO-CALL-LOG-001)
+- WhatsApp no avisa con `<call>` de las llamadas que uno hace: llegan al terminar, como `call_log` en la colección `regular` del app-state. El parche de Baileys (chat-utils.js) las emite como `conectaia.call-log` y salen por el webhook `CALL` como `{ callLog: [{ id, remoteJid, remoteJidAlt?, startedAt, durationSecs, isVideo, outcome }] }`. Sólo de a dos y de los últimos 90 días; las entrantes siguen llegando por el evento de siempre.
+- 30 s después de conectar, cada sesión existente relee `regular` una sola vez (marca `conectaia-call-log-read`): una sesión que se volvió a vincular antes de .23 la tenía frenada en una versión vieja, y las llamadas ya descartadas sólo vuelven con la foto completa.

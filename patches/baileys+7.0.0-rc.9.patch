@@ -587,7 +587,7 @@ index fe1aa7f..b9e8dfb 100644
      let epoch = 1;
      let keepAliveReq;
 diff --git a/node_modules/baileys/lib/Utils/chat-utils.js b/node_modules/baileys/lib/Utils/chat-utils.js
-index 2eebb4e..fcc870e 100644
+index 2eebb4e..55cff2b 100644
 --- a/node_modules/baileys/lib/Utils/chat-utils.js
 +++ b/node_modules/baileys/lib/Utils/chat-utils.js
 @@ -670,7 +670,9 @@ export const processSyncAction = (syncAction, ev, me, initialSyncOpts, logger) =
@@ -600,6 +600,17 @@ index 2eebb4e..fcc870e 100644
 +                source: 'appstate'
              }
          ]);
+     }
+@@ -741,6 +743,10 @@ export const processSyncAction = (syncAction, ev, me, initialSyncOpts, logger) =
+                 }
+         });
+     }
++    else if (action?.callLogAction) {
++        // conectaia (TD-EVO-CALL-LOG-001): registro de llamadas del teléfono; es la única vía por la que llegan las que uno hace.
++        ev.emit('conectaia.call-log', { index: syncAction.index, record: action.callLogAction.callLogRecord });
++    }
+     else {
+         logger?.debug({ syncAction, id }, 'unprocessable update');
      }
 diff --git a/node_modules/baileys/lib/Utils/conectaia-appstate-log.js b/node_modules/baileys/lib/Utils/conectaia-appstate-log.js
 new file mode 100644
@@ -849,7 +860,7 @@ index 0000000..e59968b
 +    };
 +};
 diff --git a/node_modules/baileys/lib/Utils/decode-wa-message.js b/node_modules/baileys/lib/Utils/decode-wa-message.js
-index 794be80..7d83564 100644
+index 794be80..66d43d7 100644
 --- a/node_modules/baileys/lib/Utils/decode-wa-message.js
 +++ b/node_modules/baileys/lib/Utils/decode-wa-message.js
 @@ -102,6 +102,13 @@ export function decodeMessageNode(stanza, meId, meLid) {

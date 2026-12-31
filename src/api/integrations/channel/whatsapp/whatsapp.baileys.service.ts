@@ -83,7 +83,15 @@ import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { appStateHealthSnapshot, createAppStateMemory, resetAppStateMemory } from '@utils/conectaia-appstate-health';
-import { repairInheritedAppState } from '@utils/conectaia-appstate-relink';
+import { repairInheritedAppState, rereadCallLog } from '@utils/conectaia-appstate-relink';
+import {
+  CALL_LOG_BATCH,
+  CALL_LOG_EVENT,
+  CallLogEntry,
+  callLogEntry,
+  CallLogMutation,
+  callLogShape,
+} from '@utils/conectaia-call-log';
 import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import {
   archiveImportEntries,
@@ -573,13 +581,15 @@ export class BaileysStartupService extends ChannelStartupService {
       const sock = this.client;
       if (!sock || this.stateConnection?.state !== 'open') return;
       try {
-        const repaired = await repairInheritedAppState({
+        const deps = {
           cache: this.cache,
           sessionId: this.instance.id,
-          setKeys: (data) => sock.authState.keys.set(data),
-          resync: (collections, isInitialSync) => sock.resyncAppState(collections as any, isInitialSync),
-        });
-        if (repaired) this.logger.info('conectaia app-state repair done');
+          setKeys: (data: any) => sock.authState.keys.set(data),
+          resync: (collections: string[], isInitialSync: boolean) =>
+            sock.resyncAppState(collections as any, isInitialSync),
+        };
+        if (await repairInheritedAppState(deps)) this.logger.info('conectaia app-state repair done');
+        if (await rereadCallLog(deps)) this.logger.info('conectaia call log read');
       } catch (error) {
         this.logger.error(['conectaia app-state repair failed', (error as Error)?.message]);
       }
@@ -975,6 +985,50 @@ export class BaileysStartupService extends ChannelStartupService {
       } catch (error) {
         this.logger.error(`lid mapping webhook failed: ${error?.message}`);
       }
+    }
+  }
+
+  // conectaia (TD-EVO-CALL-LOG-001): llamadas hechas desde el teléfono (ver utils/conectaia-call-log.ts).
+  private callLogBuffer: CallLogMutation[] = [];
+  private callLogTimer: NodeJS.Timeout | null = null;
+
+  /** Junta las que llegan seguidas (al vincular viene el registro entero) y las manda en lotes. */
+  private queueCallLog(mutation: CallLogMutation) {
+    this.callLogBuffer.push(mutation);
+    if (this.callLogTimer) return;
+    this.callLogTimer = setTimeout(() => {
+      this.callLogTimer = null;
+      void this.flushCallLog();
+    }, 1000);
+  }
+
+  private async flushCallLog() {
+    const mutations = this.callLogBuffer;
+    this.callLogBuffer = [];
+    try {
+      const me = this.client?.user ?? this.client?.authState?.creds?.me ?? {};
+      const skipped: Record<string, number> = {};
+      const calls: CallLogEntry[] = [];
+      for (const mutation of mutations) {
+        const entry = callLogEntry(mutation, me, Math.floor(Date.now() / 1000));
+        if (typeof entry === 'string') {
+          skipped[entry] = (skipped[entry] ?? 0) + 1;
+          continue;
+        }
+        if (entry.remoteJid.endsWith('@lid')) {
+          const pn = await this.client.signalRepository.lidMapping.getPNForLID(entry.remoteJid).catch(() => null);
+          if (pn) entry.remoteJidAlt = pn;
+        }
+        calls.push(entry);
+      }
+      this.logger.info(
+        `conectaia call log: received=${mutations.length} outgoing=${calls.length} skipped=${JSON.stringify(skipped)} last: ${callLogShape(mutations[mutations.length - 1])}`,
+      );
+      for (let i = 0; i < calls.length; i += CALL_LOG_BATCH) {
+        this.sendDataWebhook(Events.CALL, { callLog: calls.slice(i, i + CALL_LOG_BATCH) });
+      }
+    } catch (error) {
+      this.logger.error(`conectaia call log failed: ${error?.message}`);
     }
   }
 
@@ -2180,6 +2234,10 @@ export class BaileysStartupService extends ChannelStartupService {
 
               this.sendDataWebhook(Events.CALL, call);
             }
+
+            // conectaia: emitido por el parche de Baileys (chat-utils.js, mutación `call_log`).
+            const callLogMutation = (events as Record<string, unknown>)[CALL_LOG_EVENT];
+            if (callLogMutation) this.queueCallLog(callLogMutation as CallLogMutation);
 
             if (events['connection.update']) {
               this.connectionUpdate(events['connection.update']);

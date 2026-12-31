@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict';
 
-import { CLEAN_SESSION_FIELD, repairInheritedAppState, startCleanSession } from '../src/utils/conectaia-appstate-relink';
+import { CALL_LOG_READ_FIELD, CLEAN_SESSION_FIELD, repairInheritedAppState, startCleanSession } from '../src/utils/conectaia-appstate-relink';
 
 function fakeCache(initial: Record<string, Record<string, unknown>> = {}) {
   const store = new Map(Object.entries(initial).map(([k, v]) => [k, new Map(Object.entries(v))]));
@@ -29,7 +29,7 @@ async function t(name: string, fn: () => Promise<void>) {
   await t('vinculación nueva: se borra lo heredado y queda la marca; otra instancia no se toca', async () => {
     const c = fakeCache({ a: OLD, b: OLD });
     assert.equal(await startCleanSession(c, 'a', async () => null), true);
-    assert.deepEqual([...c.store.get('a')!.keys()], [CLEAN_SESSION_FIELD]);
+    assert.deepEqual([...c.store.get('a')!.keys()], [CLEAN_SESSION_FIELD, CALL_LOG_READ_FIELD]);
     assert.equal(c.store.get('b')!.size, 2);
   });
   await t('hay sesión guardada o la base falla: no se borra nada', async () => {
