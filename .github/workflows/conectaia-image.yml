@@ -84,7 +84,7 @@ jobs:
             echo "== $t"
             BAILEYS_DIR=node_modules/baileys npx -y tsx@4 "$t"
           done
-          cd .. && echo "== test/conectaia-chat-list.test.ts" && npx -y tsx@4 test/conectaia-chat-list.test.ts && echo "== test/conectaia-group-receipts.test.ts" && npx -y tsx@4 test/conectaia-group-receipts.test.ts && echo "== test/conectaia-chat-archive-state.test.ts" && npx -y tsx@4 test/conectaia-chat-archive-state.test.ts && echo "== test/conectaia-early-receipt.test.ts" && npx -y tsx@4 test/conectaia-early-receipt.test.ts && echo "== test/conectaia-read-keys.test.ts" && npx -y tsx@4 test/conectaia-read-keys.test.ts&& npx -y tsx@4 test/conectaia-read-keys.test.ts npx -y tsx@4 test/conectaia-read-keys.test.ts && echo "== test/conectaia-call-log.test.ts" && npx -y tsx@4 test/conectaia-call-log.test.ts && echo "== test/conectaia-appstate-relink.test.ts" && npx -y tsx@4 test/conectaia-appstate-relink.test.ts
+          cd .. && echo "== test/conectaia-chat-list.test.ts" && npx -y tsx@4 test/conectaia-chat-list.test.ts && echo "== test/conectaia-group-receipts.test.ts" && npx -y tsx@4 test/conectaia-group-receipts.test.ts && echo "== test/conectaia-chat-archive-state.test.ts" && npx -y tsx@4 test/conectaia-chat-archive-state.test.ts && echo "== test/conectaia-early-receipt.test.ts" && npx -y tsx@4 test/conectaia-early-receipt.test.ts && echo "== test/conectaia-read-keys.test.ts" && npx -y tsx@4 test/conectaia-read-keys.test.ts && echo "== test/conectaia-call-log.test.ts" && npx -y tsx@4 test/conectaia-call-log.test.ts && echo "== test/conectaia-appstate-relink.test.ts" && npx -y tsx@4 test/conectaia-appstate-relink.test.ts
 
       - name: Arranque real contra Postgres (migraciones + API responde)
         run: |
