@@ -20,6 +20,7 @@ export function withRevokedHistoryContent<T extends HistoryMessage>(m: T): T {
 
 /** ¿Este mensaje del historial es un eliminado para todos? (aún sin contenido o ya con el aviso de `withRevokedHistoryContent`) */
 export function isHistoryRevoke(m: HistoryMessage): boolean {
-  const pm = (m.message as { protocolMessage?: { type?: unknown; key?: { id?: unknown } } } | null | undefined)?.protocolMessage;
+  const pm = (m.message as { protocolMessage?: { type?: unknown; key?: { id?: unknown } } } | null | undefined)
+    ?.protocolMessage;
   return !!pm && !!m.key?.id && (pm.type === 0 || pm.type === 'REVOKE') && pm.key?.id === m.key.id;
 }

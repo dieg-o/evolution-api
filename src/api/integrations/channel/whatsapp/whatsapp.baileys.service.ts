@@ -84,6 +84,7 @@ import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
 import { appStateHealthSnapshot, createAppStateMemory, resetAppStateMemory } from '@utils/conectaia-appstate-health';
 import { repairInheritedAppState, rereadCallLog } from '@utils/conectaia-appstate-relink';
+import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import {
   CALL_LOG_BATCH,
   CALL_LOG_EVENT,
@@ -92,7 +93,6 @@ import {
   CallLogMutation,
   callLogShape,
 } from '@utils/conectaia-call-log';
-import { buildBlocklistNode } from '@utils/conectaia-block-status';
 import {
   archiveImportEntries,
   chatArchiveStateEntries,

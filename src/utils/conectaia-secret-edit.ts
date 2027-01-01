@@ -42,7 +42,9 @@ export function editorJids(key: EditKey, own: { id?: string | null; lid?: string
     ? [own.lid, own.id, key.participant, key.participantAlt]
     : [key.participant, key.participantAlt, key.remoteJid, key.remoteJidAlt];
   return [
-    ...new Set(list.filter((j): j is string => !!j && (j.endsWith('@lid') || j.endsWith('@s.whatsapp.net'))).map(bareJid)),
+    ...new Set(
+      list.filter((j): j is string => !!j && (j.endsWith('@lid') || j.endsWith('@s.whatsapp.net'))).map(bareJid),
+    ),
   ];
 }
 

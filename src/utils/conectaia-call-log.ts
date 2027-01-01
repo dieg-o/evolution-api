@@ -51,7 +51,9 @@ export interface CallLogMutation {
 
 // proto CallLogRecord.CallResult
 const CONNECTED = 0;
-const NO_ANSWER = new Set([1 /* REJECTED */, 2 /* CANCELLED */, 4 /* MISSED */, 6 /* UNAVAILABLE */, 9 /* ABANDONED */]);
+const NO_ANSWER = new Set([
+  1 /* REJECTED */, 2 /* CANCELLED */, 4 /* MISSED */, 6 /* UNAVAILABLE */, 9 /* ABANDONED */,
+]);
 const UNFINISHED = new Set([5 /* INVALID */, 7 /* UPCOMING */, 10 /* ONGOING */]);
 
 const num = (v: number | LongLike | null | undefined): number => {
@@ -114,7 +116,15 @@ export function callLogEntry(
 /** Qué forma tenía lo que llegó, para el log: tipos, nunca números. */
 export function callLogShape(m: CallLogMutation): string {
   const kind = (v: unknown) =>
-    typeof v !== 'string' ? typeof v : v.endsWith('@lid') ? 'lid' : v.endsWith('@s.whatsapp.net') ? 'pn' : v.length < 3 ? v : 'id';
+    typeof v !== 'string'
+      ? typeof v
+      : v.endsWith('@lid')
+        ? 'lid'
+        : v.endsWith('@s.whatsapp.net')
+          ? 'pn'
+          : v.length < 3
+            ? v
+            : 'id';
   const index = Array.isArray(m?.index) ? m.index.slice(1).map(kind).join(',') : 'none';
   const r = m?.record;
   return `index=${index} creator=${kind(r?.callCreatorJid ?? undefined)} participants=${r?.participants?.length ?? 0} incoming=${r?.isIncoming ?? null} result=${r?.callResult ?? null} startDigits=${String(num(r?.startTime)).length}`;

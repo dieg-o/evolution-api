@@ -11,7 +11,9 @@ export interface HistoryUnreadEntry {
 }
 
 export function historyUnreadEntries(
-  chats: ReadonlyArray<{ id?: string | null; unreadCount?: number | null; markedAsUnread?: boolean | null } | null | undefined>,
+  chats: ReadonlyArray<
+    { id?: string | null; unreadCount?: number | null; markedAsUnread?: boolean | null } | null | undefined
+  >,
   instanceId: string,
 ): HistoryUnreadEntry[] {
   const out: HistoryUnreadEntry[] = [];
