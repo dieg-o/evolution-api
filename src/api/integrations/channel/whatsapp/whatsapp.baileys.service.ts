@@ -108,6 +108,7 @@ import { ConectaiaPresenceFilter } from '@utils/conectaia-presence-filter';
 import { readReceiptKeys } from '@utils/conectaia-read-keys';
 import { buildContactAction, contactIndexJid } from '@utils/conectaia-save-contact';
 import { editorJids, keepMessageSecret, openSecretEdit, secretEditOf } from '@utils/conectaia-secret-edit';
+import { conectaiaStatusOf, ignoresConectaiaBroadcast, isConectaiaStatusJid } from '@utils/conectaia-status';
 import { fetchVerifiedName } from '@utils/conectaia-verified-name';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
@@ -142,7 +143,6 @@ import makeWASocket, {
   getContentType,
   getDevice,
   GroupMetadata,
-  isJidBroadcast,
   isJidGroup,
   isJidNewsletter,
   isPnUser,
@@ -738,7 +738,8 @@ export class BaileysStartupService extends ChannelStartupService {
         }
 
         const isGroupJid = this.localSettings.groupsIgnore && isJidGroup(jid);
-        const isBroadcast = !this.localSettings.readStatus && isJidBroadcast(jid);
+        // conectaia (TD-WA-STATUS-001): con `readStatus` pasan sólo los estados, nunca las listas de difusión.
+        const isBroadcast = ignoresConectaiaBroadcast(jid, this.localSettings.readStatus);
         const isNewsletter = isJidNewsletter(jid);
 
         return isGroupJid || isBroadcast || isNewsletter;
@@ -1399,6 +1400,16 @@ export class BaileysStartupService extends ChannelStartupService {
     ) => {
       try {
         for (const received of messages) {
+          // conectaia (TD-WA-STATUS-001): un estado va a ConectaIA y termina aquí: no se guarda, no es un chat y no se marca visto.
+          if (isConectaiaStatusJid(received.key?.remoteJid)) {
+            const status = this.localSettings.readStatus ? conectaiaStatusOf(received) : null;
+            if (status) {
+              const messageRaw = this.prepareMessage(status.message as proto.IWebMessageInfo);
+              if (status.style) messageRaw.message.conectaiaStatusStyle = status.style;
+              await this.sendDataWebhook(Events.MESSAGES_UPSERT, messageRaw);
+            }
+            continue;
+          }
           // conectaia (TD-WA-NOTICES-001): mensaje de empresa que sólo se ve en el teléfono, o cambio de mensajes
           // temporales. Va a ConectaIA como aviso del sistema y no sigue el camino de un mensaje normal.
           const conectaiaNotice = conectaiaNoticeOf(received, type);
@@ -2269,6 +2280,8 @@ export class BaileysStartupService extends ChannelStartupService {
               const remotesJidMap: Record<string, number> = {};
 
               for (const event of payload) {
+                // conectaia (TD-WA-STATUS-001): quién vio un estado propio no es una lectura de chat.
+                if (isConectaiaStatusJid(event.key.remoteJid)) continue;
                 if (typeof event.key.remoteJid === 'string' && typeof event.receipt.readTimestamp === 'number') {
                   remotesJidMap[event.key.remoteJid] = event.receipt.readTimestamp;
                 }

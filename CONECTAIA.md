@@ -24,3 +24,9 @@ Rollback: volver a `evoapicloud/evolution-api:v2.3.7` (ver instrucciones en el r
 ## Llamadas hechas desde el teléfono (TD-EVO-CALL-LOG-001)
 - WhatsApp no avisa con `<call>` de las llamadas que uno hace: llegan al terminar, como `call_log` en la colección `regular` del app-state. El parche de Baileys (chat-utils.js) las emite como `conectaia.call-log` y salen por el webhook `CALL` como `{ callLog: [{ id, remoteJid, remoteJidAlt?, startedAt, durationSecs, isVideo, outcome }] }`. Sólo de a dos y de los últimos 90 días; las entrantes siguen llegando por el evento de siempre.
 - 30 s después de conectar, cada sesión existente relee `regular` una sola vez (marca `conectaia-call-log-read`): una sesión que se volvió a vincular antes de .23 la tenía frenada en una versión vieja, y las llamadas ya descartadas sólo vuelven con la foto completa.
+
+## Estados de WhatsApp (TD-WA-STATUS-001)
+- Interruptor por instancia: el ajuste `readStatus` (`POST /settings/set`), que nace apagado. Apagado: los estados se descartan como siempre.
+- Encendido: cada estado de foto, video, audio o texto sale por `MESSAGES_UPSERT` con `key.remoteJid = status@broadcast` (texto: colores en `message.conectaiaStatusStyle`; borrado por su autor: `message.protocolMessage` tipo REVOKE). No se guarda en la base de Evolution ni pasa por chats, contactos o bots, y nunca se marca como visto. Las listas de difusión (`<id>@broadcast`) se siguen descartando.
+- El archivo se pide después con `POST /chat/getBase64FromMediaMessage` mandando la `key` y el `message` recibidos.
+- Antes de volver a `.26`: apagar `readStatus` en todas las instancias. Con `.26` encendido, los estados se guardarían en la base de Evolution y entrarían también las listas de difusión.
